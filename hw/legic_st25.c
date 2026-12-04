@@ -14,8 +14,9 @@
 
 // Sample the middle of each slot: the card switches at the edges.
 #define SLOT_GUARD_US   10
-// A subcarrier gives dozens of edges per slot, noise gives a few. Tune with Diag.
-#define SLOT_MIN_EDGES  8
+// A subcarrier gives up to ~70 edges per slot, silence gives 0. The first slot
+// after silence is weak because the signal ramps up (7 edges seen). Tune with Diag.
+#define SLOT_MIN_EDGES  4
 
 // No-response timer counts in 64/fc = 4.72us steps.
 #define TIMER_STEP_NS   4720
@@ -27,7 +28,6 @@ struct LegicSt25 {
     uint32_t last_cyc;
     uint32_t cyc_rem;
     uint32_t us;
-    St25Sclk sclk;
     St25Dbg dbg;
 };
 
@@ -131,17 +131,15 @@ static bool pin_high(const GpioPin* pin) {
 }
 
 // The chip's own interrupt would fire at up to 424 kHz in transparent mode.
-static void enter_transparent(const LegicSt25* dev) {
+// SCLK enables the receiver in transparent mode: floating it received poorly.
+static void enter_transparent(void) {
     furi_hal_gpio_disable_int_callback(&gpio_nfc_irq_rfid_pull);
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
     furi_hal_spi_bus_handle_deinit(spi());
 
     furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
-
-    if(dev->sclk == St25SclkHigh) {
-        furi_hal_gpio_write(&gpio_spi_r_sck, true);
-        furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
-    }
+    furi_hal_gpio_write(&gpio_spi_r_sck, true);
+    furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
 }
 
 static void leave_transparent(void) {
@@ -150,34 +148,28 @@ static void leave_transparent(void) {
     furi_hal_gpio_enable_int_callback(&gpio_nfc_irq_rfid_pull);
 }
 
-// Counts edges on both demodulator pins over the middle of one slot.
-// 1 = subcarrier in the slot, judged by either pin. Edge counts of the first
-// slots are kept for Diag.
+// Counts demodulator edges on MISO over the middle of one slot. 1 = subcarrier.
+// The IRQ pin never toggled in Diag, so it is not sampled. Edge counts of the
+// first slots are kept for Diag.
 static bool sample_slot(LegicSt25* dev, uint8_t slot, uint32_t slot_start_us) {
     wait_until(dev, slot_start_us + SLOT_GUARD_US);
 
     uint32_t end = DWT->CYCCNT + (TAG_BIT_US - 2 * SLOT_GUARD_US) * dev->cyc_per_us;
-    bool last_m = pin_high(&gpio_spi_r_miso);
-    bool last_i = pin_high(&gpio_nfc_irq_rfid_pull);
-    uint16_t edges_m = 0;
-    uint16_t edges_i = 0;
+    bool last = pin_high(&gpio_spi_r_miso);
+    uint16_t edges = 0;
 
     while((int32_t)(end - DWT->CYCCNT) > 0) {
-        bool m = pin_high(&gpio_spi_r_miso);
-        bool i = pin_high(&gpio_nfc_irq_rfid_pull);
+        bool level = pin_high(&gpio_spi_r_miso);
 
-        edges_m += m != last_m;
-        edges_i += i != last_i;
-        last_m = m;
-        last_i = i;
+        edges += level != last;
+        last = level;
     }
 
     if(slot < ST25_DBG_SLOTS) {
-        dev->dbg.edges[St25PinMiso][slot] = edges_m;
-        dev->dbg.edges[St25PinIrq][slot] = edges_i;
+        dev->dbg.edges[slot] = edges;
     }
 
-    return edges_m >= SLOT_MIN_EDGES || edges_i >= SLOT_MIN_EDGES;
+    return edges >= SLOT_MIN_EDGES;
 }
 
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
@@ -185,7 +177,7 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     uint64_t raw = 0;
 
     memset(&dev->dbg, 0, sizeof(dev->dbg));
-    enter_transparent(dev);
+    enter_transparent();
 
     for(uint8_t k = 0; k < slots; k++) {
         raw |= (uint64_t)sample_slot(dev, k, start_us + k * TAG_BIT_US) << k;
@@ -203,7 +195,6 @@ LegicSt25* st25_alloc(void) {
     dev->last_cyc = DWT->CYCCNT;
     dev->cyc_rem = 0;
     dev->us = 0;
-    dev->sclk = St25SclkHigh;
     dev->dbg = (St25Dbg){0};
     dev->hw = (LegicHw){
         .ctx = dev,
@@ -227,8 +218,4 @@ const LegicHw* st25_hw(LegicSt25* dev) {
 
 const St25Dbg* st25_dbg(const LegicSt25* dev) {
     return &dev->dbg;
-}
-
-void st25_set_sclk(LegicSt25* dev, St25Sclk sclk) {
-    dev->sclk = sclk;
 }
