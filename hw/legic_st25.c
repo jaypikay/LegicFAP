@@ -95,7 +95,8 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
 
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
     st25r3916_get_irq(spi());
-    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+    // Armed before tx: the reply starts 330us after it, too soon to arm in rx().
+    st25r3916_mask_irq(spi(), ~ST25R3916_IRQ_MASK_RXS);
     st25r3916_write_fifo(spi(), wave, ticks);
 
     wait_until(ctx, start_us);
@@ -134,8 +135,14 @@ static uint64_t slots_from_fifo(
     return raw;
 }
 
-static void rx_dbg(LegicSt25* dev, int32_t rxs_us, const uint8_t* fifo, size_t bits) {
+static void rx_dbg(
+    LegicSt25* dev,
+    int32_t rxs_us,
+    uint32_t irq,
+    const uint8_t* fifo,
+    size_t bits) {
     dev->dbg.rxs_us = rxs_us;
+    dev->dbg.irq = irq;
     dev->dbg.fifo_bits = bits;
 
     for(size_t i = 0; i < ST25_DBG_BYTES; i++) {
@@ -149,25 +156,25 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
     int32_t rxs_us = NO_RXS;
 
-    st25r3916_get_irq(spi());
-    st25r3916_mask_irq(spi(), ~ST25R3916_IRQ_MASK_RXS);
-
     while((int32_t)(end_us - now_us(dev)) > 0) {
         if(rxs_us == NO_RXS && irq_pin()) {
             rxs_us = (int32_t)(now_us(dev) - start_us);
         }
     }
 
+    // Unmasked read of what the chip flagged, even if the pin never rose.
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_NONE);
+    uint32_t irq = st25r3916_get_irq(spi());
+
     uint8_t fifo[RX_FIFO_BYTES];
     size_t bits = 0;
+    bool got = st25r3916_read_fifo(spi(), fifo, sizeof(fifo), &bits);
 
-    if(rxs_us == NO_RXS || !st25r3916_read_fifo(spi(), fifo, sizeof(fifo), &bits)) {
-        rx_dbg(dev, rxs_us, fifo, 0);
+    rx_dbg(dev, rxs_us, irq, fifo, got ? bits : 0);
 
+    if(rxs_us == NO_RXS || !got) {
         return 0;
     }
-
-    rx_dbg(dev, rxs_us, fifo, bits);
 
     return slots_from_fifo(fifo, bits, rxs_us - RXS_LATENCY_US, slots);
 }

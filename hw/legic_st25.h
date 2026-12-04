@@ -14,6 +14,7 @@ typedef struct LegicSt25 LegicSt25;
 // What the last rx() saw. For Diag.
 typedef struct {
     int32_t rxs_us; // start-of-receive time relative to the slot start, INT32_MIN if none
+    uint32_t irq; // chip interrupt flags at the end of the rx window
     uint16_t fifo_bits;
     uint8_t fifo[ST25_DBG_BYTES];
 } St25Dbg;

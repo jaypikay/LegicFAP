@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): one handshake. Line 1: status and raw card-type bits (`19` expected with IV 01 from the Proxmark sim). Then the chip's start-of-receive offset in us, number of FIFO bits and the first 4 bytes. `rxs none` = no subcarrier seen.
+**Diag** (center): one handshake. Shows status and raw type bits (`19` expected with IV 01 from the Proxmark sim), the chip's interrupt flags, start-of-receive offset in us with FIFO bit count (`none` = chip saw no subcarrier), and the first 4 FIFO bytes.
 
 ## Test
 

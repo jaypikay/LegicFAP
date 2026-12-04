@@ -69,8 +69,9 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
 
 #define NO_RXS INT32_MIN
 
-// One connect. Line 1: raw type bits. Line 2: RXS offset (us), fifo bits, first bytes.
-// Example: "raw 19\nrxs 31us 40b 1F 83 00 00". "rxs none" = chip saw no subcarrier.
+// One connect. Line 1: status, raw type bits. Line 2: chip interrupt flags.
+// Line 3: RXS offset (us) and FIFO bits, or "none" if no start-of-receive.
+// Line 4: first FIFO bytes. Example: "No card raw 19\nirq 00200000\nrxs 31us 40b\n1F 83 00 00".
 void svc_diag(LegicSvc* svc, FuriString* out) {
     LegicCard card = {0};
     LegicStatus st = legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
@@ -78,21 +79,15 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
 
     const St25Dbg* d = st25_dbg(svc->dev);
 
-    furi_string_printf(out, "%s raw %02lX\n", legic_status_str(st), svc->rf.raw_type);
+    furi_string_printf(
+        out, "%s raw %02lX\nirq %08lX\n", legic_status_str(st), svc->rf.raw_type, d->irq);
 
     if(d->rxs_us == NO_RXS) {
-        furi_string_cat(out, "rxs none");
-
-        return;
+        furi_string_cat_printf(out, "rxs none %ub\n", d->fifo_bits);
+    } else {
+        furi_string_cat_printf(out, "rxs %ldus %ub\n", d->rxs_us, d->fifo_bits);
     }
 
     furi_string_cat_printf(
-        out,
-        "rxs %ldus %ub\n%02X %02X %02X %02X",
-        d->rxs_us,
-        d->fifo_bits,
-        d->fifo[0],
-        d->fifo[1],
-        d->fifo[2],
-        d->fifo[3]);
+        out, "%02X %02X %02X %02X", d->fifo[0], d->fifo[1], d->fifo[2], d->fifo[3]);
 }
