@@ -1,0 +1,56 @@
+# LEGIC Prime for Flipper Zero
+
+Reader app for Momentum firmware. Info and dump. **Experimental: RF driver untested on hardware.**
+
+Protocol derived from [Proxmark3](https://github.com/RfidResearchGroup/proxmark3) (GPLv3).
+
+## Layout
+
+```
+legic_app.c   UI
+legic_svc.c   reader service (SD storage)
+core/         protocol: PRNG, CRC, handshake, read/write
+hw/           ST25R3916 driver
+tests/        host tests with mock card
+```
+
+## Build
+
+Requires [uv](https://docs.astral.sh/uv/) or pipx.
+
+```sh
+uv tool install ufbt
+ufbt update --index-url=https://up.momentum-fw.dev/firmware/directory.json --channel=release
+ufbt
+```
+
+Output: `dist/legic_prime.fap`
+
+## Install
+
+USB-connected Flipper, run directly:
+
+```sh
+ufbt launch
+```
+
+Or copy manually:
+
+```sh
+cp dist/legic_prime.fap <SD>/apps/NFC/
+```
+
+## Use
+
+Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
+
+## Test
+
+Host only, no Flipper needed:
+
+```sh
+make -C tests
+make -C tests DUMPS="path/to/*.bin"   # custom 256-byte dumps
+```
+
+Without `DUMPS`, the Makefile defaults to `/home/jpk/workspace/nfc/dumps/hf-legic-*.bin`.
