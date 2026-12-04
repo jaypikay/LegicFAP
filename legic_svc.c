@@ -6,6 +6,7 @@
 
 #define DUMP_DIR "/ext/legic"
 #define PATH_MAX_LEN 64
+#define DIAG_PATH DUMP_DIR "/diag.txt"
 
 struct LegicSvc {
     LegicSt25* dev;
@@ -69,9 +70,37 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
 
 #define NO_RXS INT32_MIN
 
-// One connect per receiver variant, one line each:
-// "<v> <irq flags> r<rxs us|-> b<fifo bits> <raw type>". Example: "0 00004028 r31 b40 19".
+static void write_text(const char* path, FuriString* text) {
+    Storage* st = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(st);
+
+    storage_simply_mkdir(st, DUMP_DIR);
+
+    if(storage_file_open(file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        storage_file_write(file, furi_string_get_cstr(text), furi_string_size(text));
+    }
+
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+}
+
+// Appends " r<us>" or " r-" for a missing start-of-receive.
+static void cat_rxs(FuriString* out, int32_t rxs_us) {
+    if(rxs_us == NO_RXS) {
+        furi_string_cat(out, " r-");
+
+        return;
+    }
+
+    furi_string_cat_printf(out, " r%ld", rxs_us);
+}
+
+// One connect per receiver variant.
+// Screen, one line each: "<v> <flags> r<rxs us|-> b<fifo bits> <raw>", e.g. "2 0038 r31 b40 19".
+// DIAG_PATH gets the same plus full flags and the first FIFO bytes.
 void svc_diag(LegicSvc* svc, FuriString* out) {
+    FuriString* log = furi_string_alloc();
+
     furi_string_reset(out);
 
     for(uint8_t v = 0; v < St25RxCfgNum; v++) {
@@ -83,16 +112,23 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
 
         const St25Dbg* d = st25_dbg(svc->dev);
 
-        furi_string_cat_printf(out, "%u %08lX r", v, d->irq);
+        furi_string_cat_printf(out, "%u %04lX", v, d->irq & 0xFFFF);
+        cat_rxs(out, d->rxs_us);
+        furi_string_cat_printf(out, " b%u %02lX\n", d->fifo_bits, svc->rf.raw_type);
 
-        if(d->rxs_us == NO_RXS) {
-            furi_string_cat(out, "-");
-        } else {
-            furi_string_cat_printf(out, "%ld", d->rxs_us);
+        furi_string_cat_printf(log, "v%u irq %08lX", v, d->irq);
+        cat_rxs(log, d->rxs_us);
+        furi_string_cat_printf(
+            log, " bits %u raw %02lX fifo", d->fifo_bits, svc->rf.raw_type);
+
+        for(uint8_t i = 0; i < ST25_DBG_BYTES; i++) {
+            furi_string_cat_printf(log, " %02X", d->fifo[i]);
         }
 
-        furi_string_cat_printf(out, " b%u %02lX\n", d->fifo_bits, svc->rf.raw_type);
+        furi_string_cat(log, "\n");
     }
 
     st25_set_cfg(svc->dev, St25RxBase);
+    write_text(DIAG_PATH, log);
+    furi_string_free(log);
 }

@@ -9,7 +9,7 @@
 
 typedef struct LegicSt25 LegicSt25;
 
-#define ST25_DBG_BYTES 4
+#define ST25_DBG_BYTES 16
 
 // What the last rx() saw. For Diag.
 typedef struct {

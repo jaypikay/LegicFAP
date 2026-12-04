@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): one handshake per receiver variant (`St25RxCfg` in `hw/legic_st25.h`). Each line: variant, chip interrupt flags, start-of-receive offset in us (`r-` = none), FIFO bits, raw type bits (`19` expected with IV 01). Flags: `08` TX end, `20` RX start, `10` RX end, `4000` no response.
+**Diag** (center): one handshake per receiver variant (`St25RxCfg` in `hw/legic_st25.h`), shown full-screen (Back returns). Each line: variant, chip interrupt flags, start-of-receive offset in us (`r-` = none), FIFO bits, raw type bits (`19` expected with IV 01). Flags: `08` TX end, `20` RX start, `10` RX end, `4000` no response. Full report with FIFO bytes: `/ext/legic/diag.txt`, readable with `ufbt cli` then `storage read /ext/legic/diag.txt`.
 
 ## Test
 

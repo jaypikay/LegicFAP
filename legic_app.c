@@ -14,6 +14,15 @@ static void show(DialogsApp* dlg, const char* title, const char* text, DialogMes
     dialog_message_free(msg);
 }
 
+// Full-screen text, no header or buttons. Back returns.
+static void show_full(DialogsApp* dlg, const char* text) {
+    DialogMessage* msg = dialog_message_alloc();
+
+    dialog_message_set_text(msg, text, 0, 0, AlignLeft, AlignTop);
+    dialog_message_show(dlg, msg);
+    dialog_message_free(msg);
+}
+
 static void fmt_result(FuriString* out, LegicStatus st, const LegicCard* card) {
     if(st != LegicOk) {
         furi_string_printf(out, "%s", legic_status_str(st));
@@ -49,6 +58,8 @@ int32_t legic_app(void* p) {
 
         if(btn == DialogMessageButtonCenter) {
             svc_diag(svc, text);
+            show_full(dlg, furi_string_get_cstr(text));
+            furi_string_set(text, "Diag saved");
             continue;
         }
 
