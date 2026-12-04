@@ -7,6 +7,7 @@
 #define DUMP_DIR "/ext/legic"
 #define PATH_MAX_LEN 64
 #define DIAG_PATH DUMP_DIR "/diag.txt"
+#define LAST_PATH DUMP_DIR "/last.txt"
 
 struct LegicSvc {
     LegicSt25* dev;
@@ -27,8 +28,45 @@ void svc_free(LegicSvc* svc) {
     free(svc);
 }
 
+static void write_text(const char* path, FuriString* text);
+
+// Writes LAST_PATH: "<op> <status> type <t> reads <n> late <us> raw <last frame> edges <slots 0-11>".
+// late = worst delay of a tx behind its start time. Example: "info OK type 1D reads 5 late 12 raw 5DF edges ...".
+static void log_last(LegicSvc* svc, const char* op, LegicStatus st, const LegicCard* card) {
+    FuriString* log = furi_string_alloc_printf(
+        "%s %s type %02X reads %u late %ld raw %03lX edges",
+        op,
+        legic_status_str(st),
+        card->type,
+        svc->rf.reads_ok,
+        st25_dbg(svc->dev)->tx_late_us,
+        svc->rf.raw_last);
+
+    for(uint8_t k = 0; k < ST25_DBG_SLOTS; k++) {
+        furi_string_cat_printf(log, " %u", st25_dbg(svc->dev)->edges[k]);
+    }
+
+    furi_string_cat(log, "\n");
+    write_text(LAST_PATH, log);
+    furi_string_free(log);
+}
+
+// Frames are timed to ~20us: keep the RTOS from preempting an exchange.
+static void boost(void) {
+    furi_thread_set_current_priority(FuriThreadPriorityHighest);
+}
+
+static void unboost(void) {
+    furi_thread_set_current_priority(FuriThreadPriorityNormal);
+}
+
 LegicStatus svc_info(LegicSvc* svc, LegicCard* card) {
-    return legic_info(&svc->rf, card);
+    boost();
+    LegicStatus st = legic_info(&svc->rf, card);
+    unboost();
+    log_last(svc, "info", st, card);
+
+    return st;
 }
 
 static void save_dump(const LegicCard* card, const uint8_t* buf) {
@@ -56,13 +94,16 @@ static void save_dump(const LegicCard* card, const uint8_t* buf) {
 
 LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
     uint8_t* buf = malloc(LEGIC_MAX_SIZE);
+    boost();
     LegicStatus st = legic_dump(&svc->rf, LEGIC_DEFAULT_IV, card, buf, LEGIC_MAX_SIZE);
+    unboost();
 
     if(st == LegicOk) {
         memcpy(card->uid, buf, LEGIC_UID_LEN);
         save_dump(card, buf);
     }
 
+    log_last(svc, "dump", st, card);
     free(buf);
 
     return st;
@@ -96,8 +137,10 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
     for(uint8_t iv = DIAG_IV_FIRST; iv <= DIAG_IV_LAST; iv++) {
         LegicCard card = {0};
 
+        boost();
         legic_connect(&svc->rf, iv, &card);
         legic_disconnect(&svc->rf);
+        unboost();
 
         furi_string_cat_printf(
             out, "%u e%02X r%02lX", iv, legic_type_air(iv, DIAG_TYPE), svc->rf.raw_type);

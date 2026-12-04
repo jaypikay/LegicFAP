@@ -8,15 +8,16 @@
 #include <lib/drivers/st25r3916.h>
 #include <lib/drivers/st25r3916_reg.h>
 
-#define FIELD_SETTLE_MS 5
+#define FIELD_SETTLE_MS 30 // the first ~25ms after wake receive nothing (Diag)
 #define TAG_BIT_US      100
 #define WAVE_BYTES      320 // 2.3ms / 1.18us / 8, longest write frame
 
 // Sample the middle of each slot: the card switches at the edges.
 #define SLOT_GUARD_US   10
-// A subcarrier gives up to ~70 edges per slot, silence gives 0. The first slot
-// after silence is weak because the signal ramps up (7 edges seen). Tune with Diag.
-#define SLOT_MIN_EDGES  4
+// Settled (30 ms after field on), a '1' slot gives 41-116 edges and a '0' slot
+// 0-11 (residual noise). Verified on read replies: raw 5DF = UID byte 79.
+// Before it settled, a weak '1' gave only 7, so do not shorten FIELD_SETTLE_MS.
+#define SLOT_MIN_EDGES  24
 
 // No-response timer counts in 64/fc = 4.72us steps.
 #define TIMER_STEP_NS   4720
@@ -107,6 +108,11 @@ static void field(void* ctx, LegicField state) {
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
     config_stream();
+
+    // No chip interrupts are used: the core times frames and rx samples the pin.
+    st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+
     furi_delay_ms(FIELD_SETTLE_MS);
 }
 
@@ -117,11 +123,14 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
     furi_check(ticks > 0);
 
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
-    st25r3916_get_irq(spi());
-    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
     st25r3916_write_fifo(spi(), wave, ticks);
 
     wait_until(ctx, start_us);
+
+    LegicSt25* dev = ctx;
+    int32_t late = (int32_t)(now_us(ctx) - start_us);
+    dev->dbg.tx_late_us = MAX(dev->dbg.tx_late_us, late);
+
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSMIT_WITHOUT_CRC);
     wait_until(ctx, start_us + legic_tx_us(bits, len));
 }
@@ -176,7 +185,7 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
     uint64_t raw = 0;
 
-    memset(&dev->dbg, 0, sizeof(dev->dbg));
+    memset(dev->dbg.edges, 0, sizeof(dev->dbg.edges));
     enter_transparent();
 
     for(uint8_t k = 0; k < slots; k++) {

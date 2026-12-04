@@ -5,6 +5,11 @@
 #include <stddef.h>
 
 #define RWD_WAIT_US     220 // tag frame end -> reader frame start
+// The sim advances its keystream once per 99us window while waiting, so the gap
+// after a card reply must land in one window. Driver latency eats into it: trim.
+#ifndef RWD_TRIM_US
+#define RWD_TRIM_US     0
+#endif
 #define TAG_WAIT_US     330 // reader frame end -> tag frame start
 #define TAG_BIT_US      100
 #define POWER_UP_US     5000
@@ -34,9 +39,11 @@ static void tx_frame(LegicRf* rf, uint32_t frame, uint8_t len) {
         lprng_forward(&rf->prng, 1);
     }
 
-    uint32_t start = rf->last_end + RWD_WAIT_US;
+    uint32_t gap = rf->after_tag ? RWD_WAIT_US - RWD_TRIM_US : RWD_WAIT_US;
+    uint32_t start = rf->last_end + gap;
     rf->hw->tx(rf->hw->ctx, raw, len, start);
     rf->last_end = start + legic_tx_us(raw, len);
+    rf->after_tag = false;
 }
 
 // Returns the decoded frame. *raw gets the undecoded bits: 0 means silence.
@@ -45,6 +52,8 @@ static uint32_t rx_frame(LegicRf* rf, uint8_t len, uint32_t* raw) {
     uint32_t frame = 0;
 
     *raw = (uint32_t)rf->hw->rx(rf->hw->ctx, len, start);
+    rf->raw_last = *raw;
+    rf->after_tag = true;
     rf->last_end = start + len * TAG_BIT_US;
 
     for(uint8_t i = 0; i < len; i++) {
@@ -65,11 +74,13 @@ static bool rx_ack(LegicRf* rf) {
 
         if(raw >> i & 1) {
             rf->last_end = start + (i + 1) * TAG_BIT_US;
+            rf->after_tag = true;
             return true;
         }
     }
 
     rf->last_end = start + ACK_SLOTS * TAG_BIT_US;
+    rf->after_tag = true;
 
     return false;
 }
@@ -108,6 +119,7 @@ static LegicStatus fill_card(LegicCard* card, uint8_t type) {
 void legic_rf_init(LegicRf* rf, const LegicHw* hw) {
     rf->hw = hw;
     rf->last_end = 0;
+    rf->after_tag = false;
     rf->raw_type = 0;
 }
 
@@ -194,6 +206,7 @@ LegicStatus legic_write(LegicRf* rf, const LegicCard* card, uint16_t idx, uint8_
 }
 
 LegicStatus legic_info(LegicRf* rf, LegicCard* card) {
+    rf->reads_ok = 0;
     LegicStatus st = legic_connect(rf, LEGIC_DEFAULT_IV, card);
 
     for(uint8_t i = 0; st == LegicOk && i <= LEGIC_UID_END; i++) {
@@ -203,6 +216,8 @@ LegicStatus legic_info(LegicRf* rf, LegicCard* card) {
         if(st != LegicOk) {
             break;
         }
+
+        rf->reads_ok++;
 
         if(i < LEGIC_UID_LEN) {
             card->uid[i] = byte;
@@ -220,6 +235,7 @@ LegicStatus legic_info(LegicRf* rf, LegicCard* card) {
 }
 
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len) {
+    rf->reads_ok = 0;
     LegicStatus st = legic_connect(rf, iv, card);
 
     if(st == LegicOk && len > card->size) {
@@ -228,6 +244,7 @@ LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, u
 
     for(uint16_t i = 0; st == LegicOk && i < len; i++) {
         st = legic_read(rf, card, i, &buf[i]);
+        rf->reads_ok += st == LegicOk;
     }
 
     legic_disconnect(rf);

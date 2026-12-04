@@ -10,11 +10,12 @@
 
 #include "../core/legic_hw.h"
 
-#define ST25_DBG_SLOTS 6
+#define ST25_DBG_SLOTS 12
 
 // Demodulator edges per slot in the last rx(), first ST25_DBG_SLOTS slots.
 typedef struct {
     uint16_t edges[ST25_DBG_SLOTS];
+    int32_t tx_late_us; // worst delay of a transmit command behind its start time
 } St25Dbg;
 
 typedef struct LegicSt25 LegicSt25;

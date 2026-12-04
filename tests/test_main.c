@@ -29,6 +29,7 @@ static void test_dump(void) {
         legic_rf_init(&rf, &hw);
 
         CHECK(legic_dump(&rf, 0x55, &c, buf, LEGIC_MAX_SIZE) == LegicOk);
+        CHECK(rf.reads_ok == m.size);
         CHECK(c.size == m.size);
         CHECK(memcmp(buf, m.mem, m.size) == 0);
         CHECK(m.timing_errors == 0);
@@ -47,8 +48,11 @@ static void test_info(void) {
     CHECK(legic_info(&rf, &c) == LegicOk);
     CHECK(c.uid[0] == 0xDE && c.uid[3] == 0xEF);
 
+    CHECK(rf.reads_ok == 5);
+
     m.mem[4] ^= 1;
     CHECK(legic_info(&rf, &c) == LegicErrCrc);
+    CHECK(rf.reads_ok == 5);
 }
 
 static void test_nocard(void) {

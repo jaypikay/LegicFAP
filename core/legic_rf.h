@@ -1,6 +1,8 @@
 // LEGIC Prime reader protocol. Derived from Proxmark3 armsrc/legicrf.c (GPLv3).
 #pragma once
 
+#include <stdbool.h>
+
 #include "legic_hw.h"
 #include "legic_prng.h"
 
@@ -32,6 +34,9 @@ typedef struct {
     LegicPrng prng;
     uint32_t last_end;
     uint32_t raw_type; // undecoded type slots of last connect, 0 = silence
+    uint32_t raw_last; // undecoded slots of the last tag frame
+    bool after_tag; // the frame before the next tx came from the card
+    uint16_t reads_ok; // bytes read in the last info/dump before it stopped
 } LegicRf;
 
 void legic_rf_init(LegicRf* rf, const LegicHw* hw);
