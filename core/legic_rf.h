@@ -1,0 +1,53 @@
+// LEGIC Prime reader protocol. Derived from Proxmark3 armsrc/legicrf.c (GPLv3).
+#pragma once
+
+#include "legic_hw.h"
+#include "legic_prng.h"
+
+#define LEGIC_UID_LEN       4
+#define LEGIC_MAX_SIZE      1024
+#define LEGIC_DEFAULT_IV    0x01
+#define LEGIC_UID_END       4
+#define LEGIC_WRITE_MIN_IDX 5
+
+typedef enum {
+    LegicOk,
+    LegicErrNoCard,
+    LegicErrType,
+    LegicErrCrc,
+    LegicErrAck,
+    LegicErrArg,
+} LegicStatus;
+
+typedef struct {
+    uint8_t type;
+    uint8_t cmd_bits;
+    uint8_t addr_bits;
+    uint16_t size;
+    uint8_t uid[LEGIC_UID_LEN];
+} LegicCard;
+
+typedef struct {
+    const LegicHw* hw;
+    LegicPrng prng;
+    uint32_t last_end;
+} LegicRf;
+
+void legic_rf_init(LegicRf* rf, const LegicHw* hw);
+
+// Powers the field, runs the handshake and fills card type fields.
+LegicStatus legic_connect(LegicRf* rf, uint8_t iv, LegicCard* card);
+
+void legic_disconnect(LegicRf* rf);
+
+LegicStatus legic_read(LegicRf* rf, const LegicCard* card, uint16_t idx, uint8_t* out);
+
+LegicStatus legic_write(LegicRf* rf, const LegicCard* card, uint16_t idx, uint8_t value);
+
+// Connect, read UID, verify MCC, disconnect.
+LegicStatus legic_info(LegicRf* rf, LegicCard* card);
+
+// Connect, read [0, len) clipped to card size, disconnect.
+LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len);
+
+const char* legic_status_str(LegicStatus s);

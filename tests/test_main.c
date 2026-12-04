@@ -1,0 +1,145 @@
+#include "legic_crc.h"
+#include "legic_rf.h"
+#include "mock_card.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails;
+
+#define CHECK(c)                                                  \
+    do {                                                          \
+        if(!(c)) {                                                \
+            printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c);    \
+            fails++;                                              \
+        }                                                         \
+    } while(0)
+
+static const uint8_t types[] = {0x0D, 0x1D, 0x3D};
+
+static void test_dump(void) {
+    for(unsigned t = 0; t < sizeof(types); t++) {
+        MockCard m;
+        LegicRf rf;
+        LegicCard c;
+        uint8_t buf[LEGIC_MAX_SIZE] = {0};
+
+        mock_init(&m, types[t], MockPresent);
+        LegicHw hw = mock_hw(&m);
+        legic_rf_init(&rf, &hw);
+
+        CHECK(legic_dump(&rf, 0x55, &c, buf, LEGIC_MAX_SIZE) == LegicOk);
+        CHECK(c.size == m.size);
+        CHECK(memcmp(buf, m.mem, m.size) == 0);
+        CHECK(m.timing_errors == 0);
+    }
+}
+
+static void test_info(void) {
+    MockCard m;
+    LegicRf rf;
+    LegicCard c;
+
+    mock_init(&m, 0x1D, MockPresent);
+    LegicHw hw = mock_hw(&m);
+    legic_rf_init(&rf, &hw);
+
+    CHECK(legic_info(&rf, &c) == LegicOk);
+    CHECK(c.uid[0] == 0xDE && c.uid[3] == 0xEF);
+
+    m.mem[4] ^= 1;
+    CHECK(legic_info(&rf, &c) == LegicErrCrc);
+}
+
+static void test_nocard(void) {
+    MockCard m;
+    LegicRf rf;
+    LegicCard c;
+
+    mock_init(&m, 0x1D, MockAbsent);
+    LegicHw hw = mock_hw(&m);
+    legic_rf_init(&rf, &hw);
+
+    CHECK(legic_info(&rf, &c) == LegicErrNoCard);
+}
+
+static void test_write(void) {
+    for(unsigned t = 0; t < sizeof(types); t++) {
+        MockCard m;
+        LegicRf rf;
+        LegicCard c;
+        uint8_t v = 0;
+
+        mock_init(&m, types[t], MockPresent);
+        LegicHw hw = mock_hw(&m);
+        legic_rf_init(&rf, &hw);
+
+        CHECK(legic_connect(&rf, 0x2B, &c) == LegicOk);
+        CHECK(legic_write(&rf, &c, 7, 0xA5) == LegicOk);
+        CHECK(legic_write(&rf, &c, 4, 0x00) == LegicErrArg);
+        CHECK(legic_read(&rf, &c, 7, &v) == LegicOk);
+        CHECK(v == 0xA5);
+        CHECK(m.mem[7] == 0xA5);
+        CHECK(m.timing_errors == 0);
+    }
+}
+
+static void test_ivs(void) {
+    for(unsigned iv = 1; iv < 128; iv++) {
+        MockCard m;
+        LegicRf rf;
+        LegicCard c;
+        uint8_t buf[22];
+
+        mock_init(&m, 0x0D, MockPresent);
+        LegicHw hw = mock_hw(&m);
+        legic_rf_init(&rf, &hw);
+
+        CHECK(legic_dump(&rf, iv, &c, buf, sizeof(buf)) == LegicOk);
+        CHECK(memcmp(buf, m.mem, sizeof(buf)) == 0);
+    }
+}
+
+// Real Proxmark dumps (MIM256): MCC must match and a mock card must replay them.
+static void test_fixture(const char* path) {
+    uint8_t img[LEGIC_MAX_SIZE];
+    FILE* f = fopen(path, "rb");
+
+    if(!f) {
+        printf("FAIL open %s\n", path);
+        fails++;
+        return;
+    }
+
+    size_t n = fread(img, 1, sizeof(img), f);
+    fclose(f);
+
+    MockCard m;
+    LegicRf rf;
+    LegicCard c;
+    uint8_t buf[LEGIC_MAX_SIZE] = {0};
+
+    mock_init(&m, 0x1D, MockPresent);
+    memcpy(m.mem, img, n);
+    LegicHw hw = mock_hw(&m);
+    legic_rf_init(&rf, &hw);
+
+    CHECK(n == m.size);
+    CHECK(legic_info(&rf, &c) == LegicOk);
+    CHECK(legic_dump(&rf, LEGIC_DEFAULT_IV, &c, buf, LEGIC_MAX_SIZE) == LegicOk);
+    CHECK(memcmp(buf, img, n) == 0);
+}
+
+int main(int argc, char** argv) {
+    for(int i = 1; i < argc; i++) {
+        test_fixture(argv[i]);
+    }
+
+    test_dump();
+    test_info();
+    test_nocard();
+    test_write();
+    test_ivs();
+    printf(fails ? "%d FAILED\n" : "all passed\n", fails);
+
+    return fails != 0;
+}
