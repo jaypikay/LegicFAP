@@ -129,7 +129,44 @@ static void test_fixture(const char* path) {
     CHECK(memcmp(buf, img, n) == 0);
 }
 
+// Reference card: Proxmark dump of a MIM256, UID 7919687D.
+static void test_reference(const char* path) {
+    static const uint8_t uid[LEGIC_UID_LEN] = {0x79, 0x19, 0x68, 0x7D};
+    uint8_t img[LEGIC_MAX_SIZE];
+    FILE* f = fopen(path, "rb");
+
+    if(!f) {
+        printf("FAIL open %s\n", path);
+        fails++;
+        return;
+    }
+
+    size_t n = fread(img, 1, sizeof(img), f);
+    fclose(f);
+
+    MockCard m;
+    LegicRf rf;
+    LegicCard c;
+    uint8_t buf[LEGIC_MAX_SIZE] = {0};
+
+    mock_init(&m, 0x1D, MockPresent);
+    memcpy(m.mem, img, n);
+    LegicHw hw = mock_hw(&m);
+    legic_rf_init(&rf, &hw);
+
+    CHECK(n == 256);
+    CHECK(legic_info(&rf, &c) == LegicOk);
+    CHECK(c.type == 0x1D);
+    CHECK(c.size == 256);
+    CHECK(memcmp(c.uid, uid, LEGIC_UID_LEN) == 0);
+    CHECK(legic_dump(&rf, LEGIC_DEFAULT_IV, &c, buf, LEGIC_MAX_SIZE) == LegicOk);
+    CHECK(memcmp(buf, img, n) == 0);
+    CHECK(m.timing_errors == 0);
+}
+
 int main(int argc, char** argv) {
+    test_reference(REF_DUMP);
+
     for(int i = 1; i < argc; i++) {
         test_fixture(argv[i]);
     }

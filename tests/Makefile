@@ -1,8 +1,10 @@
-CFLAGS = -Wall -Wextra -g -I../core
+CFLAGS = -Wall -Wextra -g -I../core -DREF_DUMP='"$(REF_DUMP)"'
 SRC = test_main.c mock_card.c ../core/legic_rf.c ../core/legic_prng.c ../core/legic_crc.c
-DUMPS ?= $(wildcard /home/jpk/workspace/nfc/dumps/hf-legic-*.bin)
+DUMP_DIR ?= /home/jpk/workspace/nfc/dumps
+REF_DUMP ?= $(DUMP_DIR)/hf-legic-7919687D-dump.bin
+DUMPS ?= $(wildcard $(DUMP_DIR)/hf-legic-*.bin)
 
-test: $(SRC)
+test: $(SRC) Makefile
 	$(CC) $(CFLAGS) $(SRC) -o $@
 	./$@ $(DUMPS)
 

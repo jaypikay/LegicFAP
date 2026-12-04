@@ -55,4 +55,15 @@ make -C tests
 make -C tests DUMPS="path/to/*.bin"   # custom 256-byte dumps
 ```
 
-Without `DUMPS`, the Makefile defaults to `/home/jpk/workspace/nfc/dumps/hf-legic-*.bin`.
+Defaults: `DUMP_DIR=/home/jpk/workspace/nfc/dumps`, reference `REF_DUMP=$(DUMP_DIR)/hf-legic-7919687D-dump.bin` (MIM256, UID 7919687D). The reference must match on info and dump.
+
+## Hardware check
+
+Proxmark as card, Flipper as reader:
+
+```
+hf legic sim -f /home/jpk/workspace/nfc/dumps/hf-legic-7919687D-dump.bin --256
+hf legic list
+```
+
+A Flipper dump (`/ext/legic/7919687D.bin`) must equal the reference: `cmp 7919687D.bin hf-legic-7919687D-dump.bin`.
