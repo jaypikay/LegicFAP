@@ -90,7 +90,25 @@ static void test_long(void) {
     CHECK(legic_wave(bits, 23, w, 8) == 0);
 }
 
+// Real capture, Proxmark sim answering IV 01 with type 1D, on-air bits 1 0 0 1 1 0.
+// The chip ended its first burst after 47us of silence, so slots 3-4 arrive later.
+static void test_bursts(void) {
+    static const uint8_t b1[] = {0xFF, 0x07}; // hardware Diag: r23 b16 FF 07
+    static const uint8_t b2[] = {0xFF, 0xFF, 0x0F}; // modelled: 20 ones from slot 3
+
+    uint64_t raw = legic_burst_slots(b1, 16, 23 - 20, 6);
+    CHECK(raw == 0x01);
+
+    raw |= legic_burst_slots(b2, 20, 303 - 20, 6);
+    CHECK(raw == 0x19);
+
+    // A burst before the slot window or past the last slot is ignored.
+    CHECK(legic_burst_slots(b1, 16, -500, 6) == 0);
+    CHECK(legic_burst_slots(b1, 16, 600, 6) == 0);
+}
+
 void test_wave(void) {
+    test_bursts();
     test_iv();
     test_long();
 }

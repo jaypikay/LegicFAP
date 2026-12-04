@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 
+#define LEGIC_MAX_SLOTS 64 // rx() returns one bit per slot in a uint64_t
+
 typedef enum {
     LegicFieldOff,
     LegicFieldOn,

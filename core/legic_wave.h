@@ -23,3 +23,9 @@ uint32_t legic_us_to_tick(uint32_t us);
 // Encodes raw bits (LSB first) as 1 = pause, 0 = carrier, LSB first per byte.
 // Returns tick count, or 0 if out is too small.
 size_t legic_wave(uint32_t bits, uint8_t len, uint8_t* out, size_t out_size);
+
+// Maps FIFO bits from the ST25R3916 212 kHz stream (1 bit per 9.44us, 1 = subcarrier)
+// to 100us tag slots by time and takes a majority vote per slot.
+// first_bit_us: when the first FIFO bit started, relative to the slot start.
+// Returns one bit per slot, LSB = slot 0. slots <= 64.
+uint64_t legic_burst_slots(const uint8_t* fifo, size_t bits, int32_t first_bit_us, uint8_t slots);

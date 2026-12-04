@@ -6,6 +6,12 @@
 #define TICK_FC       16
 #define US_PER_MS     1000
 
+// Measured: one FIFO bit per 9.44us (2 subcarrier periods), 75us per byte.
+#define RX_BIT_US_X100 944
+#define SLOT_US        100
+#define SLOT_MIN_ONES  6 // of ~10.6 fifo bits per slot
+#define MAX_SLOTS      64
+
 uint32_t legic_tx_us(uint32_t bits, uint8_t len) {
     uint32_t us = LEGIC_PAUSE_US;
 
@@ -51,4 +57,25 @@ size_t legic_wave(uint32_t bits, uint8_t len, uint8_t* out, size_t out_size) {
     set_pause(out, t_us);
 
     return ticks;
+}
+
+uint64_t legic_burst_slots(const uint8_t* fifo, size_t bits, int32_t first_bit_us, uint8_t slots) {
+    uint8_t ones[MAX_SLOTS] = {0};
+    uint64_t raw = 0;
+
+    for(size_t j = 0; j < bits; j++) {
+        int32_t t = first_bit_us + (int32_t)(j * RX_BIT_US_X100 / 100);
+
+        if(t < 0 || t / SLOT_US >= slots || !(fifo[j / 8] >> (j % 8) & 1)) {
+            continue;
+        }
+
+        ones[t / SLOT_US]++;
+    }
+
+    for(uint8_t k = 0; k < slots && k < MAX_SLOTS; k++) {
+        raw |= (uint64_t)(ones[k] >= SLOT_MIN_ONES) << k;
+    }
+
+    return raw;
 }

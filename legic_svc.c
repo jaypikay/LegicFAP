@@ -68,8 +68,6 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
     return st;
 }
 
-#define NO_RXS INT32_MIN
-
 static void write_text(const char* path, FuriString* text) {
     Storage* st = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(st);
@@ -84,59 +82,34 @@ static void write_text(const char* path, FuriString* text) {
     furi_record_close(RECORD_STORAGE);
 }
 
-// Appends " r<us>" or " r-" for a missing start-of-receive.
-static void cat_rxs(FuriString* out, int32_t rxs_us) {
-    if(rxs_us == NO_RXS) {
-        furi_string_cat(out, " r-");
-
-        return;
-    }
-
-    furi_string_cat_printf(out, " r%ld", rxs_us);
-}
-
-// One connect per receiver variant.
-// Screen, one line each: "<v> <flags> r<rxs us|-> b<fifo bits> <raw>", e.g. "2 0038 r31 b40 19".
-// DIAG_PATH gets the same plus full flags, FIFO bytes, RX end time and FIFO count steps (us:bytes).
+// One connect. Screen and DIAG_PATH get the same text:
+//   "<status> raw <type bits>\nirq <flags>\nb<n> r<rxs us> <bits> <first bytes>" per burst.
+// Example for a good reply to IV 01: "raw 19", bursts "r23 b11 FF 07" and "r303 b21 FF FF 1F".
 void svc_diag(LegicSvc* svc, FuriString* out) {
-    FuriString* log = furi_string_alloc();
+    LegicCard card = {0};
+    LegicStatus st = legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
+    legic_disconnect(&svc->rf);
 
-    furi_string_reset(out);
+    const St25Dbg* d = st25_dbg(svc->dev);
 
-    for(uint8_t v = 0; v < St25RxCfgNum; v++) {
-        LegicCard card = {0};
+    furi_string_printf(
+        out, "%s raw %02lX\nirq %04lX\n", legic_status_str(st), svc->rf.raw_type, d->irq & 0xFFFF);
 
-        st25_set_cfg(svc->dev, v);
-        legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
-        legic_disconnect(&svc->rf);
+    for(uint8_t i = 0; i < d->n_bursts; i++) {
+        const St25Burst* b = &d->bursts[i];
 
-        const St25Dbg* d = st25_dbg(svc->dev);
+        furi_string_cat_printf(out, "r%ld b%u", b->t_us, b->bits);
 
-        furi_string_cat_printf(out, "%u %04lX", v, d->irq & 0xFFFF);
-        cat_rxs(out, d->rxs_us);
-        furi_string_cat_printf(out, " b%u %02lX\n", d->fifo_bits, svc->rf.raw_type);
-
-        furi_string_cat_printf(log, "v%u irq %08lX", v, d->irq);
-        cat_rxs(log, d->rxs_us);
-        furi_string_cat_printf(
-            log, " bits %u raw %02lX fifo", d->fifo_bits, svc->rf.raw_type);
-
-        for(uint8_t i = 0; i < ST25_DBG_BYTES; i++) {
-            furi_string_cat_printf(log, " %02X", d->fifo[i]);
+        for(uint8_t k = 0; k < ST25_DBG_BYTES; k++) {
+            furi_string_cat_printf(out, " %02X", b->data[k]);
         }
 
-        furi_string_cat(log, " rxe");
-        cat_rxs(log, d->rxe_us);
-        furi_string_cat(log, " steps");
-
-        for(uint8_t i = 0; i < d->n_steps; i++) {
-            furi_string_cat_printf(log, " %d:%u", d->steps[i].t_us, d->steps[i].bytes);
-        }
-
-        furi_string_cat(log, "\n");
+        furi_string_cat(out, "\n");
     }
 
-    st25_set_cfg(svc->dev, St25RxBase);
-    write_text(DIAG_PATH, log);
-    furi_string_free(log);
+    if(d->n_bursts == 0) {
+        furi_string_cat(out, "no burst\n");
+    }
+
+    write_text(DIAG_PATH, out);
 }
