@@ -108,14 +108,18 @@ static void config_stream(St25RxCfg cfg) {
 static void field(void* ctx, LegicField state) {
     LegicSt25* dev = ctx;
 
+    // Same bracket as Momentum's NFC worker: the HAL parks the chip in low-power
+    // mode between users, with the oscillator off and the IRQ pin set to analog.
     if(state == LegicFieldOff) {
         furi_hal_nfc_reset_mode();
+        furi_hal_nfc_low_power_mode_start();
         furi_hal_nfc_release();
 
         return;
     }
 
     furi_hal_nfc_acquire();
+    furi_hal_nfc_low_power_mode_stop();
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
     config_stream(dev->cfg);
@@ -206,8 +210,9 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
         }
     }
 
-    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+    // Read before masking: masked flags may not read back.
     irq |= st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
 
     uint8_t fifo[RX_FIFO_BYTES];
     size_t bits = 0;
