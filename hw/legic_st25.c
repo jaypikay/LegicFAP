@@ -58,6 +58,17 @@ static void wait_until(void* ctx, uint32_t t_us) {
 
 // Receiver register tweaks per variant. Base config comes from the ISO15693 poller.
 static void apply_cfg(St25RxCfg cfg) {
+    // The ISO15693 poller leaves the receiver on a 424 kHz subcarrier. LEGIC is 212 kHz.
+    st25r3916_write_reg(
+        spi(),
+        ST25R3916_REG_STREAM_MODE,
+        ST25R3916_REG_STREAM_MODE_scf_sc212 | ST25R3916_REG_STREAM_MODE_scp_4pulses |
+            ST25R3916_REG_STREAM_MODE_stx_106);
+    st25r3916_clear_reg_bits(
+        spi(),
+        ST25R3916_REG_CORR_CONF2,
+        ST25R3916_REG_CORR_CONF2_corr_s8 | ST25R3916_REG_CORR_CONF2_corr_s9);
+
     if(cfg == St25RxLf) {
         st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF3, ST25R3916_REG_RX_CONF3_lf_en);
     }
