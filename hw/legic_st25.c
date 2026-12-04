@@ -11,6 +11,9 @@
 #define RX_EDGE_MIN     20 // 212 kHz * ~95us = ~20 edges when subcarrier present
 #define FIELD_SETTLE_MS 5
 
+// MOSI low pauses the field. Confirmed with hf legic sim: L decodes IV 0x01.
+#define PAUSE_LEVEL false
+
 /*
  *  Transparent mode pin roles:
  *    MOSI -> modulation (pause)
@@ -24,7 +27,7 @@ struct LegicSt25 {
     uint32_t last_cyc;
     uint32_t cyc_rem;
     uint32_t us;
-    bool pause_level; // MOSI level that pauses the field
+    St25RxCfg cfg;
     St25RxPin rx_pin;
     uint16_t edges[St25RxPinNum][ST25_EDGE_LOG];
     uint8_t n_edges;
@@ -53,7 +56,38 @@ static void wait_until(void* ctx, uint32_t t_us) {
     }
 }
 
+// Receiver register tweaks per variant. Base config comes from the ISO15693 poller.
+static void apply_cfg(St25RxCfg cfg) {
+    if(cfg == St25RxLf) {
+        st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF3, ST25R3916_REG_RX_CONF3_lf_en);
+    }
+
+    if(cfg == St25RxNoAgc) {
+        st25r3916_clear_reg_bits(
+            spi(),
+            ST25R3916_REG_RX_CONF2,
+            ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
+    }
+
+    if(cfg == St25RxPm) {
+        st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF1, ST25R3916_REG_RX_CONF1_ch_sel_PM);
+    }
+}
+
+static bool sclk_level(St25RxCfg cfg, LegicMode m) {
+    if(cfg == St25RxSclkHigh) {
+        return true;
+    }
+
+    if(cfg == St25RxSclkLow) {
+        return false;
+    }
+
+    return m == LegicModeRx;
+}
+
 static void enter_transparent(const LegicSt25* dev) {
+    apply_cfg(dev->cfg);
     st25r3916_set_reg_bits(
         spi(),
         ST25R3916_REG_OP_CONTROL,
@@ -62,10 +96,10 @@ static void enter_transparent(const LegicSt25* dev) {
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
     furi_hal_spi_bus_handle_deinit(spi());
 
-    // Field on, receiver off until the first rx slot.
-    furi_hal_gpio_write(&gpio_spi_r_mosi, !dev->pause_level);
+    // Field on, receiver in its tx state until the first rx slot.
+    furi_hal_gpio_write(&gpio_spi_r_mosi, !PAUSE_LEVEL);
     furi_hal_gpio_init(&gpio_spi_r_mosi, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
-    furi_hal_gpio_write(&gpio_spi_r_sck, false);
+    furi_hal_gpio_write(&gpio_spi_r_sck, sclk_level(dev->cfg, LegicModeTx));
     furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
 
     furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
@@ -99,16 +133,18 @@ static void field(void* ctx, LegicField state) {
 
 // SCLK gates the receiver. Off during TX so pauses don't saturate it.
 static void mode(void* ctx, LegicMode m) {
-    UNUSED(ctx);
+    LegicSt25* dev = ctx;
 
-    furi_hal_gpio_write(&gpio_spi_r_sck, m == LegicModeRx);
+    furi_hal_gpio_write(&gpio_spi_r_sck, sclk_level(dev->cfg, m));
 }
 
 static void carrier(void* ctx, LegicCarrier state) {
     LegicSt25* dev = ctx;
 
+    UNUSED(dev);
+
     bool pause = state == LegicCarrierPause;
-    furi_hal_gpio_write(&gpio_spi_r_mosi, pause ? dev->pause_level : !dev->pause_level);
+    furi_hal_gpio_write(&gpio_spi_r_mosi, pause ? PAUSE_LEVEL : !PAUSE_LEVEL);
 }
 
 // Counts demodulator edges on MISO and IRQ: 212 kHz subcarrier toggles, silence doesn't.
@@ -141,7 +177,7 @@ static bool rx_bit(void* ctx) {
 LegicSt25* st25_alloc(void) {
     LegicSt25* dev = malloc(sizeof(LegicSt25));
 
-    dev->pause_level = true;
+    dev->cfg = St25RxGated;
     dev->rx_pin = St25RxMiso;
     dev->last_cyc = DWT->CYCCNT;
     dev->cyc_rem = 0;
@@ -169,8 +205,8 @@ const LegicHw* st25_hw(LegicSt25* dev) {
     return &dev->hw;
 }
 
-void st25_set_pause(LegicSt25* dev, St25Pause level) {
-    dev->pause_level = level == St25PauseHigh;
+void st25_set_cfg(LegicSt25* dev, St25RxCfg cfg) {
+    dev->cfg = cfg;
 }
 
 void st25_set_rx(LegicSt25* dev, St25RxPin pin) {

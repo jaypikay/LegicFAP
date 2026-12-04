@@ -20,17 +20,24 @@ const LegicHw* st25_hw(LegicSt25* dev);
 #define ST25_EDGE_LOG 8
 
 typedef enum {
-    St25PauseLow,
-    St25PauseHigh,
-} St25Pause;
-
-typedef enum {
     St25RxMiso,
     St25RxIrq,
     St25RxPinNum,
 } St25RxPin;
 
-void st25_set_pause(LegicSt25* dev, St25Pause level);
+// Receiver variants under test. Transparent mode RX is undocumented.
+typedef enum {
+    St25RxGated, // SCLK high only in rx slots
+    St25RxSclkHigh, // SCLK always high
+    St25RxSclkLow, // SCLK always low (active-low enable?)
+    St25RxLf, // gated + RX_CONF3 lf_en
+    St25RxNoAgc, // gated + AGC and squelch off
+    St25RxPm, // gated + PM channel
+    St25RxCfgNum,
+} St25RxCfg;
+
+// Applied at next field on.
+void st25_set_cfg(LegicSt25* dev, St25RxCfg cfg);
 
 // Pin used to decide rx bits. Both are always logged.
 void st25_set_rx(LegicSt25* dev, St25RxPin pin);

@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): runs the handshake with each pause polarity (L, H). One line each: raw type bits, then max/sum demodulator edges over the 6 reply slots on MISO (`M`) and IRQ (`I`). Example: `H 2C M 22/131 I 0/0`.
+**Diag** (center): runs the handshake once per receiver variant (0-5, see `St25RxCfg` in `hw/legic_st25.h`). Shows max demodulator edges per reply slot on MISO (`M`) and IRQ (`I`). Example: `3 M22 I0` means variant 3 hears the card on MISO.
 
 ## Test
 
