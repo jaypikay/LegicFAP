@@ -137,49 +137,54 @@ static bool irq_pin(void) {
     return furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
 }
 
-static void log_burst(LegicSt25* dev, int32_t t_us, const uint8_t* data, size_t bits) {
+static void log_burst(LegicSt25* dev, int32_t t_us, const uint8_t* data, size_t bytes) {
     if(dev->dbg.n_bursts >= ST25_DBG_BURSTS) {
         return;
     }
 
     St25Burst* b = &dev->dbg.bursts[dev->dbg.n_bursts++];
     b->t_us = t_us;
-    b->bits = bits;
+    b->bits = bytes * 8;
 
     for(size_t i = 0; i < ST25_DBG_BYTES; i++) {
-        b->data[i] = i < (bits + 7) / 8 ? data[i] : 0;
+        b->data[i] = i < bytes ? data[i] : 0;
     }
 }
 
-// Reads one burst from the FIFO. Returns its slots, 0 if the FIFO was empty.
-static uint64_t drain_burst(LegicSt25* dev, int32_t rxs_us, uint8_t slots) {
-    size_t bits = 0;
+// Where a burst starts in time and where it ends in the FIFO.
+typedef struct {
+    int32_t t_us;
+    uint8_t end_byte;
+} BurstMark;
 
-    if(!st25r3916_read_fifo(spi(), dev->burst_buf, BURST_BYTES, &bits)) {
-        return 0;
-    }
+static uint8_t fifo_count(void) {
+    uint8_t n = 0;
+    st25r3916_read_reg(spi(), ST25R3916_REG_FIFO_STATUS1, &n);
 
-    log_burst(dev, rxs_us, dev->burst_buf, bits);
-
-    return legic_burst_slots(dev->burst_buf, bits, rxs_us - RXS_LATENCY_US, slots);
+    return n;
 }
 
 /*
  *  tag:   |1.........|0|0|1.........|1.........|0|   reply bits (100us each)
  *  chip:  [burst 1  ]       [burst 2           ]    RXS ... RXE per burst
  *
- *  The chip ends a reception after ~47us without subcarrier, so a reply with
- *  silent slots arrives as several bursts. Each one is read on RXE, then the
- *  receiver is re-armed for the next.
+ *  The chip ends a reception when the subcarrier stops, so a reply with silent
+ *  slots arrives as several bursts, each a whole number of FIFO bytes. While the
+ *  chip is busy with SPI it misses subcarrier, so servicing is two one-byte reads
+ *  (interrupt flags, FIFO count) plus a re-arm command. The FIFO is read once
+ *  after the window and split at the recorded byte counts.
  */
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
     uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
-    uint64_t raw = 0;
+    BurstMark marks[ST25_DBG_BURSTS];
+    uint8_t n_marks = 0;
     int32_t rxs_us = NO_RXS;
+    uint32_t irq = 0;
 
-    dev->dbg.irq = 0;
-    dev->dbg.n_bursts = 0;
+    // Drop the chip's reaction to our own tx tail. The reply is 330us away.
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
+    st25r3916_get_irq(spi());
 
     while((int32_t)(end_us - now_us(dev)) > 0) {
         if(!irq_pin()) {
@@ -187,8 +192,9 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
         }
 
         int32_t t = (int32_t)(now_us(dev) - start_us);
-        uint32_t flags = st25r3916_get_irq(spi());
-        dev->dbg.irq |= flags;
+        uint8_t flags = 0;
+        st25r3916_read_reg(spi(), ST25R3916_REG_IRQ_MAIN, &flags);
+        irq |= flags;
 
         if(rxs_us == NO_RXS && (flags & ST25R3916_IRQ_MASK_RXS)) {
             rxs_us = t;
@@ -198,17 +204,45 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
             continue;
         }
 
-        raw |= drain_burst(dev, rxs_us, slots);
-        rxs_us = NO_RXS;
         st25r3916_direct_cmd(spi(), ST25R3916_CMD_UNMASK_RECEIVE_DATA);
+
+        if(n_marks < ST25_DBG_BURSTS) {
+            marks[n_marks++] = (BurstMark){rxs_us, fifo_count()};
+        }
+
+        rxs_us = NO_RXS;
     }
 
     // Burst still open at the end of the window.
-    if(rxs_us != NO_RXS) {
-        raw |= drain_burst(dev, rxs_us, slots);
+    if(rxs_us != NO_RXS && n_marks < ST25_DBG_BURSTS) {
+        marks[n_marks++] = (BurstMark){rxs_us, fifo_count()};
     }
 
+    dev->dbg.irq = irq;
+    dev->dbg.n_bursts = 0;
     st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+
+    size_t bits = 0;
+
+    if(!st25r3916_read_fifo(spi(), dev->burst_buf, BURST_BYTES, &bits)) {
+        return 0;
+    }
+
+    uint64_t raw = 0;
+    uint8_t from = 0;
+
+    for(uint8_t i = 0; i < n_marks; i++) {
+        uint8_t to = MIN(marks[i].end_byte, (uint8_t)((bits + 7) / 8));
+
+        if(to <= from) {
+            continue;
+        }
+
+        log_burst(dev, marks[i].t_us, &dev->burst_buf[from], to - from);
+        raw |= legic_burst_slots(
+            &dev->burst_buf[from], (to - from) * 8, marks[i].t_us - RXS_LATENCY_US, slots);
+        from = to;
+    }
 
     return raw;
 }
