@@ -69,6 +69,19 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
 
 #define DIAG_SLOTS 6
 
+// Appends " <name> max/sum" over the reply slots, e.g. " M 22/131".
+static void cat_edges(FuriString* out, const char* name, const uint16_t* e) {
+    uint16_t max = 0;
+    uint32_t sum = 0;
+
+    for(uint8_t k = 0; k < DIAG_SLOTS; k++) {
+        max = MAX(max, e[k]);
+        sum += e[k];
+    }
+
+    furi_string_cat_printf(out, " %s %u/%lu", name, max, sum);
+}
+
 void svc_diag(LegicSvc* svc, FuriString* out) {
     static const St25Pause levels[] = {St25PauseLow, St25PauseHigh};
     static const char* names[] = {"L", "H"};
@@ -80,15 +93,11 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
 
         st25_set_pause(svc->dev, levels[i]);
         legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
-        const uint16_t* e = st25_edges(svc->dev);
         legic_disconnect(&svc->rf);
 
-        furi_string_cat_printf(out, "%s %02lX:", names[i], svc->rf.raw_type);
-
-        for(uint8_t k = 0; k < DIAG_SLOTS; k++) {
-            furi_string_cat_printf(out, " %u", e[k]);
-        }
-
+        furi_string_cat_printf(out, "%s %02lX", names[i], svc->rf.raw_type);
+        cat_edges(out, "M", st25_edges(svc->dev, St25RxMiso));
+        cat_edges(out, "I", st25_edges(svc->dev, St25RxIrq));
         furi_string_cat(out, "\n");
     }
 

@@ -16,5 +16,6 @@ LegicStatus svc_info(LegicSvc* svc, LegicCard* card);
 // Dumps the card and saves it as <UID>.bin on the SD card.
 LegicStatus svc_dump(LegicSvc* svc, LegicCard* card);
 
-// Probes both pause polarities. Text: raw type bits and edge counts per rx slot.
+// Probes both pause polarities. One line each: raw type bits, then
+// max/sum edge counts over the reply slots on MISO (M) and IRQ (I).
 void svc_diag(LegicSvc* svc, FuriString* out);

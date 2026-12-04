@@ -2,7 +2,8 @@
 //
 //  protocol (core/) -> LegicHw -> this driver -> ST25R3916 transparent mode
 //                                                MOSI -> TX modulation
-//                                                IRQ  <- RX demod output
+//                                                SCLK -> RX enable
+//                                                MISO, IRQ <- RX demod
 #pragma once
 
 #include "../core/legic_hw.h"
@@ -23,7 +24,16 @@ typedef enum {
     St25PauseHigh,
 } St25Pause;
 
+typedef enum {
+    St25RxMiso,
+    St25RxIrq,
+    St25RxPinNum,
+} St25RxPin;
+
 void st25_set_pause(LegicSt25* dev, St25Pause level);
 
+// Pin used to decide rx bits. Both are always logged.
+void st25_set_rx(LegicSt25* dev, St25RxPin pin);
+
 // Edge counts of the first ST25_EDGE_LOG rx slots since the last field on.
-const uint16_t* st25_edges(const LegicSt25* dev);
+const uint16_t* st25_edges(const LegicSt25* dev, St25RxPin pin);
