@@ -22,12 +22,22 @@
 
 #define NO_RXS          INT32_MIN
 
+// Mask-receive and no-response timers count in 64/fc = 4.72us steps.
+#define TIMER_STEP_NS   4720
+#define MRT_US          250 // receiver unmasked shortly before the 330us reply
+#define NRT_US          7000 // longest wait: 60-slot write ACK + margin
+
+#define DBG_IRQS \
+    (ST25R3916_IRQ_MASK_TXE | ST25R3916_IRQ_MASK_RXS | ST25R3916_IRQ_MASK_RXE | \
+     ST25R3916_IRQ_MASK_NRE | ST25R3916_IRQ_MASK_COL | ST25R3916_IRQ_MASK_RX_REST)
+
 struct LegicSt25 {
     LegicHw hw;
     uint32_t cyc_per_us;
     uint32_t last_cyc;
     uint32_t cyc_rem;
     uint32_t us;
+    St25RxCfg cfg;
     St25Dbg dbg;
 };
 
@@ -54,24 +64,49 @@ static void wait_until(void* ctx, uint32_t t_us) {
     }
 }
 
+static uint16_t timer_steps(uint32_t us) {
+    return us * 1000 / TIMER_STEP_NS;
+}
+
 // Poller init left a 424 kHz ISO15693 setup. Switch the stream mode to LEGIC.
-static void config_stream(void) {
+static void config_stream(St25RxCfg cfg) {
+    uint8_t scp = cfg == St25RxScp8 ? ST25R3916_REG_STREAM_MODE_scp_8pulses :
+                                      ST25R3916_REG_STREAM_MODE_scp_4pulses;
+
     st25r3916_write_reg(
         spi(),
         ST25R3916_REG_STREAM_MODE,
-        ST25R3916_REG_STREAM_MODE_scf_sc212 | ST25R3916_REG_STREAM_MODE_scp_4pulses |
-            ST25R3916_REG_STREAM_MODE_stx_848);
+        ST25R3916_REG_STREAM_MODE_scf_sc212 | scp | ST25R3916_REG_STREAM_MODE_stx_848);
     st25r3916_clear_reg_bits(
         spi(),
         ST25R3916_REG_CORR_CONF2,
         ST25R3916_REG_CORR_CONF2_corr_s8 | ST25R3916_REG_CORR_CONF2_corr_s9);
 
-    // No receiver mask after tx, the card answers after 330us.
-    st25r3916_write_reg(spi(), ST25R3916_REG_MASK_RX_TIMER, 0);
+    // 64/fc timer steps, no EMV mode.
+    st25r3916_clear_reg_bits(
+        spi(),
+        ST25R3916_REG_TIMER_EMV_CONTROL,
+        ST25R3916_REG_TIMER_EMV_CONTROL_mrt_step | ST25R3916_REG_TIMER_EMV_CONTROL_nrt_emv |
+            ST25R3916_REG_TIMER_EMV_CONTROL_nrt_step);
+
+    if(cfg != St25RxMrtDefault) {
+        st25r3916_write_reg(spi(), ST25R3916_REG_MASK_RX_TIMER, timer_steps(MRT_US));
+    }
+
+    uint16_t nrt = timer_steps(NRT_US);
+    st25r3916_write_reg(spi(), ST25R3916_REG_NO_RESPONSE_TIMER1, nrt >> 8);
+    st25r3916_write_reg(spi(), ST25R3916_REG_NO_RESPONSE_TIMER2, nrt & 0xFF);
+
+    if(cfg == St25RxNoSquelch) {
+        st25r3916_clear_reg_bits(
+            spi(),
+            ST25R3916_REG_RX_CONF2,
+            ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
+    }
 }
 
 static void field(void* ctx, LegicField state) {
-    UNUSED(ctx);
+    LegicSt25* dev = ctx;
 
     if(state == LegicFieldOff) {
         furi_hal_nfc_reset_mode();
@@ -83,7 +118,7 @@ static void field(void* ctx, LegicField state) {
     furi_hal_nfc_acquire();
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
-    config_stream();
+    config_stream(dev->cfg);
     furi_delay_ms(FIELD_SETTLE_MS);
 }
 
@@ -96,7 +131,7 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
     st25r3916_get_irq(spi());
     // Armed before tx: the reply starts 330us after it, too soon to arm in rx().
-    st25r3916_mask_irq(spi(), ~ST25R3916_IRQ_MASK_RXS);
+    st25r3916_mask_irq(spi(), ~DBG_IRQS);
     st25r3916_write_fifo(spi(), wave, ticks);
 
     wait_until(ctx, start_us);
@@ -150,21 +185,29 @@ static void rx_dbg(
     }
 }
 
-// Waits for the start-of-receive flag (IRQ pin), then reads the stream from the FIFO.
+// Reads chip flags each time the IRQ pin rises. RXS time aligns the slots.
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
     uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
     int32_t rxs_us = NO_RXS;
+    uint32_t irq = 0;
 
     while((int32_t)(end_us - now_us(dev)) > 0) {
-        if(rxs_us == NO_RXS && irq_pin()) {
-            rxs_us = (int32_t)(now_us(dev) - start_us);
+        if(!irq_pin()) {
+            continue;
+        }
+
+        uint32_t t = now_us(dev);
+        uint32_t flags = st25r3916_get_irq(spi());
+        irq |= flags;
+
+        if(rxs_us == NO_RXS && (flags & ST25R3916_IRQ_MASK_RXS)) {
+            rxs_us = (int32_t)(t - start_us);
         }
     }
 
-    // Unmasked read of what the chip flagged, even if the pin never rose.
-    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_NONE);
-    uint32_t irq = st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+    irq |= st25r3916_get_irq(spi());
 
     uint8_t fifo[RX_FIFO_BYTES];
     size_t bits = 0;
@@ -186,6 +229,7 @@ LegicSt25* st25_alloc(void) {
     dev->last_cyc = DWT->CYCCNT;
     dev->cyc_rem = 0;
     dev->us = 0;
+    dev->cfg = St25RxBase;
     dev->dbg = (St25Dbg){.rxs_us = NO_RXS};
     dev->hw = (LegicHw){
         .ctx = dev,
@@ -209,4 +253,8 @@ const LegicHw* st25_hw(LegicSt25* dev) {
 
 const St25Dbg* st25_dbg(const LegicSt25* dev) {
     return &dev->dbg;
+}
+
+void st25_set_cfg(LegicSt25* dev, St25RxCfg cfg) {
+    dev->cfg = cfg;
 }

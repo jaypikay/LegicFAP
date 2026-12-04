@@ -16,5 +16,5 @@ LegicStatus svc_info(LegicSvc* svc, LegicCard* card);
 // Dumps the card and saves it as <UID>.bin on the SD card.
 LegicStatus svc_dump(LegicSvc* svc, LegicCard* card);
 
-// One handshake. Reports raw type bits and what the chip received (RXS offset, FIFO).
+// One handshake per receiver variant. Reports chip flags, RXS offset, FIFO bits, raw type.
 void svc_diag(LegicSvc* svc, FuriString* out);

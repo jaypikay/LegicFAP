@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): one handshake. Shows status and raw type bits (`19` expected with IV 01 from the Proxmark sim), the chip's interrupt flags, start-of-receive offset in us with FIFO bit count (`none` = chip saw no subcarrier), and the first 4 FIFO bytes.
+**Diag** (center): one handshake per receiver variant (`St25RxCfg` in `hw/legic_st25.h`). Each line: variant, chip interrupt flags, start-of-receive offset in us (`r-` = none), FIFO bits, raw type bits (`19` expected with IV 01). Flags: `08` TX end, `20` RX start, `10` RX end, `4000` no response.
 
 ## Test
 
