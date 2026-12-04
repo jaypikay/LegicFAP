@@ -1,0 +1,19 @@
+App(
+    appid="legic_prime",
+    name="LEGIC Prime",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="legic_app",
+    stack_size=4 * 1024,
+    requires=["gui", "dialogs", "storage"],
+    fap_category="NFC",
+    fap_version="0.1",
+    fap_description="LEGIC Prime reader (experimental)",
+    sources=[
+        "legic_app.c",
+        "legic_svc.c",
+        "core/legic_rf.c",
+        "core/legic_prng.c",
+        "core/legic_crc.c",
+        "hw/legic_st25.c",
+    ],
+)
