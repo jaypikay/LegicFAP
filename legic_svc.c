@@ -97,7 +97,7 @@ static void cat_rxs(FuriString* out, int32_t rxs_us) {
 
 // One connect per receiver variant.
 // Screen, one line each: "<v> <flags> r<rxs us|-> b<fifo bits> <raw>", e.g. "2 0038 r31 b40 19".
-// DIAG_PATH gets the same plus full flags and the first FIFO bytes.
+// DIAG_PATH gets the same plus full flags, FIFO bytes, RX end time and FIFO count steps (us:bytes).
 void svc_diag(LegicSvc* svc, FuriString* out) {
     FuriString* log = furi_string_alloc();
 
@@ -123,6 +123,14 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
 
         for(uint8_t i = 0; i < ST25_DBG_BYTES; i++) {
             furi_string_cat_printf(log, " %02X", d->fifo[i]);
+        }
+
+        furi_string_cat(log, " rxe");
+        cat_rxs(log, d->rxe_us);
+        furi_string_cat(log, " steps");
+
+        for(uint8_t i = 0; i < d->n_steps; i++) {
+            furi_string_cat_printf(log, " %d:%u", d->steps[i].t_us, d->steps[i].bytes);
         }
 
         furi_string_cat(log, "\n");

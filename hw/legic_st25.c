@@ -89,7 +89,9 @@ static void config_stream(St25RxCfg cfg) {
         ST25R3916_REG_TIMER_EMV_CONTROL_mrt_step | ST25R3916_REG_TIMER_EMV_CONTROL_nrt_emv |
             ST25R3916_REG_TIMER_EMV_CONTROL_nrt_step);
 
-    if(cfg != St25RxMrtDefault) {
+    if(cfg == St25RxMrt0) {
+        st25r3916_write_reg(spi(), ST25R3916_REG_MASK_RX_TIMER, 0);
+    } else if(cfg != St25RxMrtDefault) {
         st25r3916_write_reg(spi(), ST25R3916_REG_MASK_RX_TIMER, timer_steps(MRT_US));
     }
 
@@ -97,12 +99,11 @@ static void config_stream(St25RxCfg cfg) {
     st25r3916_write_reg(spi(), ST25R3916_REG_NO_RESPONSE_TIMER1, nrt >> 8);
     st25r3916_write_reg(spi(), ST25R3916_REG_NO_RESPONSE_TIMER2, nrt & 0xFF);
 
-    if(cfg == St25RxNoSquelch) {
-        st25r3916_clear_reg_bits(
-            spi(),
-            ST25R3916_REG_RX_CONF2,
-            ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
-    }
+    // AGC and squelch on: chip received nothing (Diag run on hardware).
+    st25r3916_clear_reg_bits(
+        spi(),
+        ST25R3916_REG_RX_CONF2,
+        ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
 }
 
 static void field(void* ctx, LegicField state) {
@@ -189,14 +190,35 @@ static void rx_dbg(
     }
 }
 
+// Logs when the FIFO byte count changes. Shows when the stream starts and its bit rate.
+static void log_fifo_step(LegicSt25* dev, uint32_t start_us, uint16_t* last) {
+    uint8_t cnt = 0;
+    st25r3916_read_reg(spi(), ST25R3916_REG_FIFO_STATUS1, &cnt);
+
+    if(cnt == *last || dev->dbg.n_steps >= ST25_DBG_STEPS) {
+        return;
+    }
+
+    *last = cnt;
+    dev->dbg.steps[dev->dbg.n_steps].t_us = (int32_t)(now_us(dev) - start_us);
+    dev->dbg.steps[dev->dbg.n_steps].bytes = cnt;
+    dev->dbg.n_steps++;
+}
+
 // Reads chip flags each time the IRQ pin rises. RXS time aligns the slots.
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
     uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
     int32_t rxs_us = NO_RXS;
     uint32_t irq = 0;
+    uint16_t last_cnt = 0;
+
+    dev->dbg.n_steps = 0;
+    dev->dbg.rxe_us = NO_RXS;
 
     while((int32_t)(end_us - now_us(dev)) > 0) {
+        log_fifo_step(dev, start_us, &last_cnt);
+
         if(!irq_pin()) {
             continue;
         }
@@ -207,6 +229,10 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
 
         if(rxs_us == NO_RXS && (flags & ST25R3916_IRQ_MASK_RXS)) {
             rxs_us = (int32_t)(t - start_us);
+        }
+
+        if(dev->dbg.rxe_us == NO_RXS && (flags & ST25R3916_IRQ_MASK_RXE)) {
+            dev->dbg.rxe_us = (int32_t)(t - start_us);
         }
     }
 
@@ -235,7 +261,7 @@ LegicSt25* st25_alloc(void) {
     dev->cyc_rem = 0;
     dev->us = 0;
     dev->cfg = St25RxBase;
-    dev->dbg = (St25Dbg){.rxs_us = NO_RXS};
+    dev->dbg = (St25Dbg){.rxs_us = NO_RXS, .rxe_us = NO_RXS};
     dev->hw = (LegicHw){
         .ctx = dev,
         .now_us = now_us,
