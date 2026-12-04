@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): one handshake, shown full-screen (Back returns) and saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`). Lines: status and raw type bits (`19` expected with IV 01 from the Proxmark sim), chip interrupt flags (`20` RX start, `10` RX end), then one line per received burst: start offset in us, FIFO bits (9.4us each) and the first bytes.
+**Diag** (center): one handshake for each of IV 1 to 8, shown full-screen (Back returns) and saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`). Each line: `<iv> e<expected air bits> r<raw decoded>` then one `start_us:fifo_bits:first_bytes` entry per received burst. Run it against `hf legic sim ... --256`. `e` and `r` should match.
 
 ## Test
 

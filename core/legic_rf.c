@@ -235,6 +235,21 @@ LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, u
     return st;
 }
 
+uint8_t legic_type_air(uint8_t iv, uint8_t type) {
+    LegicPrng prng;
+    uint8_t raw = 0;
+
+    lprng_init(&prng, iv);
+    lprng_forward(&prng, 2);
+
+    for(uint8_t i = 0; i < TYPE_BITS; i++) {
+        raw |= (((type >> i) & 1) ^ lprng_bit(&prng)) << i;
+        lprng_forward(&prng, 1);
+    }
+
+    return raw;
+}
+
 const char* legic_status_str(LegicStatus s) {
     switch(s) {
     case LegicOk:

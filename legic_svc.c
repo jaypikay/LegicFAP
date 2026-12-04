@@ -82,33 +82,37 @@ static void write_text(const char* path, FuriString* text) {
     furi_record_close(RECORD_STORAGE);
 }
 
-// One connect. Screen and DIAG_PATH get the same text:
-//   "<status> raw <type bits>\nirq <flags>\nb<n> r<rxs us> <bits> <first bytes>" per burst.
-// Example for a good reply to IV 01: "raw 19", bursts "r23 b11 FF 07" and "r303 b21 FF FF 1F".
+#define DIAG_IV_FIRST 1
+#define DIAG_IV_LAST  8
+#define DIAG_TYPE     0x1D // MIM256, what the Proxmark sim answers
+
+// One handshake per IV, one line each. Screen and DIAG_PATH get the same text:
+//   "<iv> e<expected air bits> r<raw> <t:bits:bytes> ..."
+// e = what a 1D card puts on air for this IV, r = what the reader decoded,
+// then one entry per received burst: start (us), FIFO bits, first 2 bytes (hex, byte 0 first).
+// Example: "1 e19 r19 44:16:FF03 342:30:FFFF".
 void svc_diag(LegicSvc* svc, FuriString* out) {
-    LegicCard card = {0};
-    LegicStatus st = legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
-    legic_disconnect(&svc->rf);
+    furi_string_reset(out);
 
-    const St25Dbg* d = st25_dbg(svc->dev);
+    for(uint8_t iv = DIAG_IV_FIRST; iv <= DIAG_IV_LAST; iv++) {
+        LegicCard card = {0};
 
-    furi_string_printf(
-        out, "%s raw %02lX\nirq %04lX\n", legic_status_str(st), svc->rf.raw_type, d->irq & 0xFFFF);
+        legic_connect(&svc->rf, iv, &card);
+        legic_disconnect(&svc->rf);
 
-    for(uint8_t i = 0; i < d->n_bursts; i++) {
-        const St25Burst* b = &d->bursts[i];
+        const St25Dbg* d = st25_dbg(svc->dev);
 
-        furi_string_cat_printf(out, "r%ld b%u", b->t_us, b->bits);
+        furi_string_cat_printf(
+            out, "%u e%02X r%02lX", iv, legic_type_air(iv, DIAG_TYPE), svc->rf.raw_type);
 
-        for(uint8_t k = 0; k < ST25_DBG_BYTES; k++) {
-            furi_string_cat_printf(out, " %02X", b->data[k]);
+        for(uint8_t i = 0; i < d->n_bursts; i++) {
+            const St25Burst* b = &d->bursts[i];
+
+            furi_string_cat_printf(
+                out, " %ld:%u:%02X%02X", b->t_us, b->bits, b->data[0], b->data[1]);
         }
 
         furi_string_cat(out, "\n");
-    }
-
-    if(d->n_bursts == 0) {
-        furi_string_cat(out, "no burst\n");
     }
 
     write_text(DIAG_PATH, out);

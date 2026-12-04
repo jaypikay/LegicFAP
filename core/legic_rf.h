@@ -51,4 +51,7 @@ LegicStatus legic_info(LegicRf* rf, LegicCard* card);
 // Connect, read [0, len) clipped to card size, disconnect.
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len);
 
+// Raw bits a card of `type` puts on air in its type reply for this IV.
+uint8_t legic_type_air(uint8_t iv, uint8_t type);
+
 const char* legic_status_str(LegicStatus s);

@@ -9,8 +9,8 @@
 
 typedef struct LegicSt25 LegicSt25;
 
-#define ST25_DBG_BURSTS 4
-#define ST25_DBG_BYTES  3
+#define ST25_DBG_BURSTS 6
+#define ST25_DBG_BYTES  2
 
 // A burst is one continuous reception: the chip ends it after ~47us of silence.
 typedef struct {

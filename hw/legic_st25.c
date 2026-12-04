@@ -15,7 +15,8 @@
 #define BURST_BYTES     128 // 9.7ms of FIFO bits, longer than any reply
 
 // Delay from the card's first subcarrier to the pin being seen high.
-#define RXS_LATENCY_US  20
+// Measured: bursts at slot 0 and slot 3 were seen at 44 and 342 us.
+#define RXS_LATENCY_US  43
 
 #define NO_RXS          INT32_MIN
 

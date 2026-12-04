@@ -165,7 +165,26 @@ static void test_reference(const char* path) {
     CHECK(m.timing_errors == 0);
 }
 
+// IV 01, MIM256 (1D): on air 1 0 0 1 1 0, matches the Proxmark sim trace.
+static void test_air(void) {
+    CHECK(legic_type_air(0x01, 0x1D) == 0x19);
+
+    // The mock card must send exactly what legic_type_air says.
+    for(unsigned iv = 1; iv < 128; iv++) {
+        MockCard m;
+        LegicRf rf;
+        LegicCard c;
+
+        mock_init(&m, 0x1D, MockPresent);
+        LegicHw hw = mock_hw(&m);
+        legic_rf_init(&rf, &hw);
+        CHECK(legic_connect(&rf, iv, &c) == LegicOk);
+        CHECK(rf.raw_type == legic_type_air(iv, 0x1D));
+    }
+}
+
 int main(int argc, char** argv) {
+    test_air();
     test_wave();
     test_reference(REF_DUMP);
 
