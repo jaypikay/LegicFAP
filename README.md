@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): runs the handshake once per receiver variant (0-5, see `St25RxCfg` in `hw/legic_st25.h`). Shows max demodulator edges per reply slot on MISO (`M`) and IRQ (`I`). Example: `3 M22 I0` means variant 3 hears the card on MISO.
+**Diag** (center): one handshake. Line 1: status and raw card-type bits (`19` expected with IV 01 from the Proxmark sim). Then the chip's start-of-receive offset in us, number of FIFO bits and the first 4 bytes. `rxs none` = no subcarrier seen.
 
 ## Test
 

@@ -67,38 +67,32 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
     return st;
 }
 
-#define DIAG_SLOTS 6
+#define NO_RXS INT32_MIN
 
-// Max edges over the reply slots.
-static uint16_t max_edges(const uint16_t* e) {
-    uint16_t max = 0;
-
-    for(uint8_t k = 0; k < DIAG_SLOTS; k++) {
-        max = MAX(max, e[k]);
-    }
-
-    return max;
-}
-
-// One connect per receiver variant, two per line: "<cfg> M<edges> I<edges>".
+// One connect. Line 1: raw type bits. Line 2: RXS offset (us), fifo bits, first bytes.
+// Example: "raw 19\nrxs 31us 40b 1F 83 00 00". "rxs none" = chip saw no subcarrier.
 void svc_diag(LegicSvc* svc, FuriString* out) {
-    furi_string_reset(out);
+    LegicCard card = {0};
+    LegicStatus st = legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
+    legic_disconnect(&svc->rf);
 
-    for(uint8_t cfg = 0; cfg < St25RxCfgNum; cfg++) {
-        LegicCard card = {0};
+    const St25Dbg* d = st25_dbg(svc->dev);
 
-        st25_set_cfg(svc->dev, cfg);
-        legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
-        legic_disconnect(&svc->rf);
+    furi_string_printf(out, "%s raw %02lX\n", legic_status_str(st), svc->rf.raw_type);
 
-        furi_string_cat_printf(
-            out,
-            "%u M%u I%u%s",
-            cfg,
-            max_edges(st25_edges(svc->dev, St25RxMiso)),
-            max_edges(st25_edges(svc->dev, St25RxIrq)),
-            cfg % 2 ? "\n" : "  ");
+    if(d->rxs_us == NO_RXS) {
+        furi_string_cat(out, "rxs none");
+
+        return;
     }
 
-    st25_set_cfg(svc->dev, St25RxGated);
+    furi_string_cat_printf(
+        out,
+        "rxs %ldus %ub\n%02X %02X %02X %02X",
+        d->rxs_us,
+        d->fifo_bits,
+        d->fifo[0],
+        d->fifo[1],
+        d->fifo[2],
+        d->fifo[3]);
 }

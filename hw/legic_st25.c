@@ -1,4 +1,5 @@
 #include "legic_st25.h"
+#include "../core/legic_wave.h"
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -7,30 +8,27 @@
 #include <lib/drivers/st25r3916.h>
 #include <lib/drivers/st25r3916_reg.h>
 
-#define RX_WINDOW_US    95
-#define RX_EDGE_MIN     20 // 212 kHz * ~95us = ~20 edges when subcarrier present
 #define FIELD_SETTLE_MS 5
+#define TAG_BIT_US      100
+#define RX_TAIL_US      50
+#define WAVE_BYTES      320 // 2.3ms / 1.18us / 8, longest write frame
+#define RX_FIFO_BYTES   512
 
-// MOSI low pauses the field. Confirmed with hf legic sim: L decodes IV 0x01.
-#define PAUSE_LEVEL false
+// 4 subcarrier periods at 212 kHz.
+#define RX_BIT_US_X10   189
+#define SLOT_MIN_ONES   3 // of ~5 fifo bits per slot
+// Delay from first subcarrier to RXS flag. Measured via Diag, tune here.
+#define RXS_LATENCY_US  0
 
-/*
- *  Transparent mode pin roles:
- *    MOSI -> modulation (pause)
- *    SCLK -> receiver enable
- *    MISO <- demodulated RX
- *    IRQ  <- demodulated RX (tapped elsewhere in the chain)
- */
+#define NO_RXS          INT32_MIN
+
 struct LegicSt25 {
     LegicHw hw;
     uint32_t cyc_per_us;
     uint32_t last_cyc;
     uint32_t cyc_rem;
     uint32_t us;
-    St25RxCfg cfg;
-    St25RxPin rx_pin;
-    uint16_t edges[St25RxPinNum][ST25_EDGE_LOG];
-    uint8_t n_edges;
+    St25Dbg dbg;
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -56,78 +54,26 @@ static void wait_until(void* ctx, uint32_t t_us) {
     }
 }
 
-// Receiver register tweaks per variant. Base config comes from the ISO15693 poller.
-static void apply_cfg(St25RxCfg cfg) {
-    // The ISO15693 poller leaves the receiver on a 424 kHz subcarrier. LEGIC is 212 kHz.
+// Poller init left a 424 kHz ISO15693 setup. Switch the stream mode to LEGIC.
+static void config_stream(void) {
     st25r3916_write_reg(
         spi(),
         ST25R3916_REG_STREAM_MODE,
         ST25R3916_REG_STREAM_MODE_scf_sc212 | ST25R3916_REG_STREAM_MODE_scp_4pulses |
-            ST25R3916_REG_STREAM_MODE_stx_106);
+            ST25R3916_REG_STREAM_MODE_stx_848);
     st25r3916_clear_reg_bits(
         spi(),
         ST25R3916_REG_CORR_CONF2,
         ST25R3916_REG_CORR_CONF2_corr_s8 | ST25R3916_REG_CORR_CONF2_corr_s9);
 
-    if(cfg == St25RxLf) {
-        st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF3, ST25R3916_REG_RX_CONF3_lf_en);
-    }
-
-    if(cfg == St25RxNoAgc) {
-        st25r3916_clear_reg_bits(
-            spi(),
-            ST25R3916_REG_RX_CONF2,
-            ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
-    }
-
-    if(cfg == St25RxPm) {
-        st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF1, ST25R3916_REG_RX_CONF1_ch_sel_PM);
-    }
-}
-
-static bool sclk_level(St25RxCfg cfg, LegicMode m) {
-    if(cfg == St25RxSclkHigh) {
-        return true;
-    }
-
-    if(cfg == St25RxSclkLow) {
-        return false;
-    }
-
-    return m == LegicModeRx;
-}
-
-static void enter_transparent(const LegicSt25* dev) {
-    apply_cfg(dev->cfg);
-    st25r3916_set_reg_bits(
-        spi(),
-        ST25R3916_REG_OP_CONTROL,
-        ST25R3916_REG_OP_CONTROL_en | ST25R3916_REG_OP_CONTROL_rx_en |
-            ST25R3916_REG_OP_CONTROL_tx_en);
-    st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
-    furi_hal_spi_bus_handle_deinit(spi());
-
-    // Field on, receiver in its tx state until the first rx slot.
-    furi_hal_gpio_write(&gpio_spi_r_mosi, !PAUSE_LEVEL);
-    furi_hal_gpio_init(&gpio_spi_r_mosi, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
-    furi_hal_gpio_write(&gpio_spi_r_sck, sclk_level(dev->cfg, LegicModeTx));
-    furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
-
-    furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
-    furi_hal_gpio_init(&gpio_nfc_irq_rfid_pull, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
-}
-
-static void leave_transparent(void) {
-    furi_hal_gpio_write(&gpio_spi_r_sck, false);
-    furi_hal_spi_bus_handle_init(spi());
-    st25r3916_direct_cmd(spi(), ST25R3916_CMD_STOP);
+    // No receiver mask after tx, the card answers after 330us.
+    st25r3916_write_reg(spi(), ST25R3916_REG_MASK_RX_TIMER, 0);
 }
 
 static void field(void* ctx, LegicField state) {
-    LegicSt25* dev = ctx;
+    UNUSED(ctx);
 
     if(state == LegicFieldOff) {
-        leave_transparent();
         furi_hal_nfc_reset_mode();
         furi_hal_nfc_release();
 
@@ -137,72 +83,110 @@ static void field(void* ctx, LegicField state) {
     furi_hal_nfc_acquire();
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
+    config_stream();
     furi_delay_ms(FIELD_SETTLE_MS);
-    dev->n_edges = 0;
-    enter_transparent(dev);
 }
 
-// SCLK gates the receiver. Off during TX so pauses don't saturate it.
-static void mode(void* ctx, LegicMode m) {
-    LegicSt25* dev = ctx;
+// FIFO is loaded early, the transmit command is the only SPI traffic at start_us.
+static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
+    uint8_t wave[WAVE_BYTES];
+    size_t ticks = legic_wave(bits, len, wave, sizeof(wave));
+    furi_check(ticks > 0);
 
-    furi_hal_gpio_write(&gpio_spi_r_sck, sclk_level(dev->cfg, m));
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
+    st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+    st25r3916_write_fifo(spi(), wave, ticks);
+
+    wait_until(ctx, start_us);
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSMIT_WITHOUT_CRC);
+    wait_until(ctx, start_us + legic_tx_us(bits, len));
 }
 
-static void carrier(void* ctx, LegicCarrier state) {
-    LegicSt25* dev = ctx;
-
-    UNUSED(dev);
-
-    bool pause = state == LegicCarrierPause;
-    furi_hal_gpio_write(&gpio_spi_r_mosi, pause ? PAUSE_LEVEL : !PAUSE_LEVEL);
+static bool irq_pin(void) {
+    return furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
 }
 
-// Counts demodulator edges on MISO and IRQ: 212 kHz subcarrier toggles, silence doesn't.
-static bool rx_bit(void* ctx) {
-    LegicSt25* dev = ctx;
-    uint32_t end = now_us(ctx) + RX_WINDOW_US;
-    bool last_miso = furi_hal_gpio_read(&gpio_spi_r_miso);
-    bool last_irq = furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
-    uint16_t edges[St25RxPinNum] = {0};
+// Majority vote of the fifo bits that fall inside a slot.
+static uint64_t slots_from_fifo(
+    const uint8_t* fifo,
+    size_t fifo_bits,
+    int32_t first_bit_us,
+    uint8_t slots) {
+    uint64_t raw = 0;
 
-    while((int32_t)(end - now_us(dev)) > 0) {
-        bool miso = furi_hal_gpio_read(&gpio_spi_r_miso);
-        bool irq = furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
+    for(uint8_t k = 0; k < slots; k++) {
+        uint8_t ones = 0;
 
-        edges[St25RxMiso] += miso != last_miso;
-        edges[St25RxIrq] += irq != last_irq;
-        last_miso = miso;
-        last_irq = irq;
+        for(size_t j = 0; j < fifo_bits; j++) {
+            int32_t t = first_bit_us + (int32_t)(j * RX_BIT_US_X10 / 10);
+
+            if(t < k * TAG_BIT_US || t >= (k + 1) * TAG_BIT_US) {
+                continue;
+            }
+
+            ones += fifo[j / 8] >> (j % 8) & 1;
+        }
+
+        raw |= (uint64_t)(ones >= SLOT_MIN_ONES) << k;
     }
 
-    if(dev->n_edges < ST25_EDGE_LOG) {
-        dev->edges[St25RxMiso][dev->n_edges] = edges[St25RxMiso];
-        dev->edges[St25RxIrq][dev->n_edges] = edges[St25RxIrq];
-        dev->n_edges++;
+    return raw;
+}
+
+static void rx_dbg(LegicSt25* dev, int32_t rxs_us, const uint8_t* fifo, size_t bits) {
+    dev->dbg.rxs_us = rxs_us;
+    dev->dbg.fifo_bits = bits;
+
+    for(size_t i = 0; i < ST25_DBG_BYTES; i++) {
+        dev->dbg.fifo[i] = i < (bits + 7) / 8 ? fifo[i] : 0;
+    }
+}
+
+// Waits for the start-of-receive flag (IRQ pin), then reads the stream from the FIFO.
+static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
+    LegicSt25* dev = ctx;
+    uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
+    int32_t rxs_us = NO_RXS;
+
+    st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ~ST25R3916_IRQ_MASK_RXS);
+
+    while((int32_t)(end_us - now_us(dev)) > 0) {
+        if(rxs_us == NO_RXS && irq_pin()) {
+            rxs_us = (int32_t)(now_us(dev) - start_us);
+        }
     }
 
-    return edges[dev->rx_pin] >= RX_EDGE_MIN;
+    uint8_t fifo[RX_FIFO_BYTES];
+    size_t bits = 0;
+
+    if(rxs_us == NO_RXS || !st25r3916_read_fifo(spi(), fifo, sizeof(fifo), &bits)) {
+        rx_dbg(dev, rxs_us, fifo, 0);
+
+        return 0;
+    }
+
+    rx_dbg(dev, rxs_us, fifo, bits);
+
+    return slots_from_fifo(fifo, bits, rxs_us - RXS_LATENCY_US, slots);
 }
 
 LegicSt25* st25_alloc(void) {
     LegicSt25* dev = malloc(sizeof(LegicSt25));
 
-    dev->cfg = St25RxGated;
-    dev->rx_pin = St25RxMiso;
+    dev->cyc_per_us = furi_hal_cortex_instructions_per_microsecond();
     dev->last_cyc = DWT->CYCCNT;
     dev->cyc_rem = 0;
     dev->us = 0;
-    dev->n_edges = 0;
-    dev->cyc_per_us = furi_hal_cortex_instructions_per_microsecond();
+    dev->dbg = (St25Dbg){.rxs_us = NO_RXS};
     dev->hw = (LegicHw){
         .ctx = dev,
         .now_us = now_us,
         .wait_until = wait_until,
         .field = field,
-        .mode = mode,
-        .carrier = carrier,
-        .rx_bit = rx_bit,
+        .tx = tx,
+        .rx = rx,
     };
 
     return dev;
@@ -216,14 +200,6 @@ const LegicHw* st25_hw(LegicSt25* dev) {
     return &dev->hw;
 }
 
-void st25_set_cfg(LegicSt25* dev, St25RxCfg cfg) {
-    dev->cfg = cfg;
-}
-
-void st25_set_rx(LegicSt25* dev, St25RxPin pin) {
-    dev->rx_pin = pin;
-}
-
-const uint16_t* st25_edges(const LegicSt25* dev, St25RxPin pin) {
-    return dev->edges[pin];
+const St25Dbg* st25_dbg(const LegicSt25* dev) {
+    return &dev->dbg;
 }

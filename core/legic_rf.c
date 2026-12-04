@@ -1,6 +1,7 @@
 #include "legic_rf.h"
 #include "legic_crc.h"
 #include "legic_wave.h"
+#include <stdbool.h>
 #include <stddef.h>
 
 #define RWD_WAIT_US     220 // tag frame end -> reader frame start
