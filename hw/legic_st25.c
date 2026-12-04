@@ -10,22 +10,16 @@
 
 #define FIELD_SETTLE_MS 5
 #define TAG_BIT_US      100
-#define RX_TAIL_US      50
 #define WAVE_BYTES      320 // 2.3ms / 1.18us / 8, longest write frame
-#define BURST_BYTES     128 // 9.7ms of FIFO bits, longer than any reply
 
-// Delay from the card's first subcarrier to the pin being seen high.
-// Measured: bursts at slot 0 and slot 3 were seen at 44 and 342 us.
-#define RXS_LATENCY_US  43
-
-#define NO_RXS          INT32_MIN
+// Sample the middle of each slot: the card switches at the edges.
+#define SLOT_GUARD_US   10
+// A subcarrier gives dozens of edges per slot, noise gives a few. Tune with Diag.
+#define SLOT_MIN_EDGES  8
 
 // No-response timer counts in 64/fc = 4.72us steps.
 #define TIMER_STEP_NS   4720
-#define NRT_US          7000 // longest wait: 60-slot write ACK + margin
-
-// TXE is not needed: the core times frames.
-#define RX_IRQS (ST25R3916_IRQ_MASK_RXS | ST25R3916_IRQ_MASK_RXE)
+#define NRT_US          7000
 
 struct LegicSt25 {
     LegicHw hw;
@@ -33,7 +27,7 @@ struct LegicSt25 {
     uint32_t last_cyc;
     uint32_t cyc_rem;
     uint32_t us;
-    uint8_t* burst_buf;
+    St25Sclk sclk;
     St25Dbg dbg;
 };
 
@@ -124,8 +118,7 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
 
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
     st25r3916_get_irq(spi());
-    // Armed before tx: the reply starts 330us after it, too soon to arm in rx().
-    st25r3916_mask_irq(spi(), ~RX_IRQS);
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
     st25r3916_write_fifo(spi(), wave, ticks);
 
     wait_until(ctx, start_us);
@@ -133,116 +126,72 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
     wait_until(ctx, start_us + legic_tx_us(bits, len));
 }
 
-static bool irq_pin(void) {
-    return furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
+static bool pin_high(const GpioPin* pin) {
+    return furi_hal_gpio_read(pin);
 }
 
-static void log_burst(LegicSt25* dev, int32_t t_us, const uint8_t* data, size_t bytes) {
-    if(dev->dbg.n_bursts >= ST25_DBG_BURSTS) {
-        return;
+// The chip's own interrupt would fire at up to 424 kHz in transparent mode.
+static void enter_transparent(const LegicSt25* dev) {
+    furi_hal_gpio_disable_int_callback(&gpio_nfc_irq_rfid_pull);
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
+    furi_hal_spi_bus_handle_deinit(spi());
+
+    furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
+
+    if(dev->sclk == St25SclkHigh) {
+        furi_hal_gpio_write(&gpio_spi_r_sck, true);
+        furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
+    }
+}
+
+static void leave_transparent(void) {
+    furi_hal_spi_bus_handle_init(spi());
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_STOP);
+    furi_hal_gpio_enable_int_callback(&gpio_nfc_irq_rfid_pull);
+}
+
+// Counts edges on both demodulator pins over the middle of one slot.
+// 1 = subcarrier in the slot, judged by either pin. Edge counts of the first
+// slots are kept for Diag.
+static bool sample_slot(LegicSt25* dev, uint8_t slot, uint32_t slot_start_us) {
+    wait_until(dev, slot_start_us + SLOT_GUARD_US);
+
+    uint32_t end = DWT->CYCCNT + (TAG_BIT_US - 2 * SLOT_GUARD_US) * dev->cyc_per_us;
+    bool last_m = pin_high(&gpio_spi_r_miso);
+    bool last_i = pin_high(&gpio_nfc_irq_rfid_pull);
+    uint16_t edges_m = 0;
+    uint16_t edges_i = 0;
+
+    while((int32_t)(end - DWT->CYCCNT) > 0) {
+        bool m = pin_high(&gpio_spi_r_miso);
+        bool i = pin_high(&gpio_nfc_irq_rfid_pull);
+
+        edges_m += m != last_m;
+        edges_i += i != last_i;
+        last_m = m;
+        last_i = i;
     }
 
-    St25Burst* b = &dev->dbg.bursts[dev->dbg.n_bursts++];
-    b->t_us = t_us;
-    b->bits = bytes * 8;
-
-    for(size_t i = 0; i < ST25_DBG_BYTES; i++) {
-        b->data[i] = i < bytes ? data[i] : 0;
+    if(slot < ST25_DBG_SLOTS) {
+        dev->dbg.edges[St25PinMiso][slot] = edges_m;
+        dev->dbg.edges[St25PinIrq][slot] = edges_i;
     }
+
+    return edges_m >= SLOT_MIN_EDGES || edges_i >= SLOT_MIN_EDGES;
 }
 
-// Where a burst starts in time and where it ends in the FIFO.
-typedef struct {
-    int32_t t_us;
-    uint8_t end_byte;
-} BurstMark;
-
-static uint8_t fifo_count(void) {
-    uint8_t n = 0;
-    st25r3916_read_reg(spi(), ST25R3916_REG_FIFO_STATUS1, &n);
-
-    return n;
-}
-
-/*
- *  tag:   |1.........|0|0|1.........|1.........|0|   reply bits (100us each)
- *  chip:  [burst 1  ]       [burst 2           ]    RXS ... RXE per burst
- *
- *  The chip ends a reception when the subcarrier stops, so a reply with silent
- *  slots arrives as several bursts, each a whole number of FIFO bytes. While the
- *  chip is busy with SPI it misses subcarrier, so servicing is two one-byte reads
- *  (interrupt flags, FIFO count) plus a re-arm command. The FIFO is read once
- *  after the window and split at the recorded byte counts.
- */
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
-    uint32_t end_us = start_us + slots * TAG_BIT_US + RX_TAIL_US;
-    BurstMark marks[ST25_DBG_BURSTS];
-    uint8_t n_marks = 0;
-    int32_t rxs_us = NO_RXS;
-    uint32_t irq = 0;
-
-    // Drop the chip's reaction to our own tx tail. The reply is 330us away.
-    st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
-    st25r3916_get_irq(spi());
-
-    while((int32_t)(end_us - now_us(dev)) > 0) {
-        if(!irq_pin()) {
-            continue;
-        }
-
-        int32_t t = (int32_t)(now_us(dev) - start_us);
-        uint8_t flags = 0;
-        st25r3916_read_reg(spi(), ST25R3916_REG_IRQ_MAIN, &flags);
-        irq |= flags;
-
-        if(rxs_us == NO_RXS && (flags & ST25R3916_IRQ_MASK_RXS)) {
-            rxs_us = t;
-        }
-
-        if(!(flags & ST25R3916_IRQ_MASK_RXE) || rxs_us == NO_RXS) {
-            continue;
-        }
-
-        st25r3916_direct_cmd(spi(), ST25R3916_CMD_UNMASK_RECEIVE_DATA);
-
-        if(n_marks < ST25_DBG_BURSTS) {
-            marks[n_marks++] = (BurstMark){rxs_us, fifo_count()};
-        }
-
-        rxs_us = NO_RXS;
-    }
-
-    // Burst still open at the end of the window.
-    if(rxs_us != NO_RXS && n_marks < ST25_DBG_BURSTS) {
-        marks[n_marks++] = (BurstMark){rxs_us, fifo_count()};
-    }
-
-    dev->dbg.irq = irq;
-    dev->dbg.n_bursts = 0;
-    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
-
-    size_t bits = 0;
-
-    if(!st25r3916_read_fifo(spi(), dev->burst_buf, BURST_BYTES, &bits)) {
-        return 0;
-    }
-
     uint64_t raw = 0;
-    uint8_t from = 0;
 
-    for(uint8_t i = 0; i < n_marks; i++) {
-        uint8_t to = MIN(marks[i].end_byte, (uint8_t)((bits + 7) / 8));
+    memset(&dev->dbg, 0, sizeof(dev->dbg));
+    enter_transparent(dev);
 
-        if(to <= from) {
-            continue;
-        }
-
-        log_burst(dev, marks[i].t_us, &dev->burst_buf[from], to - from);
-        raw |= legic_burst_slots(
-            &dev->burst_buf[from], (to - from) * 8, marks[i].t_us - RXS_LATENCY_US, slots);
-        from = to;
+    for(uint8_t k = 0; k < slots; k++) {
+        raw |= (uint64_t)sample_slot(dev, k, start_us + k * TAG_BIT_US) << k;
     }
+
+    leave_transparent();
 
     return raw;
 }
@@ -254,7 +203,7 @@ LegicSt25* st25_alloc(void) {
     dev->last_cyc = DWT->CYCCNT;
     dev->cyc_rem = 0;
     dev->us = 0;
-    dev->burst_buf = malloc(BURST_BYTES);
+    dev->sclk = St25SclkHigh;
     dev->dbg = (St25Dbg){0};
     dev->hw = (LegicHw){
         .ctx = dev,
@@ -269,7 +218,6 @@ LegicSt25* st25_alloc(void) {
 }
 
 void st25_free(LegicSt25* dev) {
-    free(dev->burst_buf);
     free(dev);
 }
 
@@ -279,4 +227,8 @@ const LegicHw* st25_hw(LegicSt25* dev) {
 
 const St25Dbg* st25_dbg(const LegicSt25* dev) {
     return &dev->dbg;
+}
+
+void st25_set_sclk(LegicSt25* dev, St25Sclk sclk) {
+    dev->sclk = sclk;
 }

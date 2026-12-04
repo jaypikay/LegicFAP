@@ -1,30 +1,35 @@
-// LegicHw driver on the Flipper ST25R3916. EXPERIMENTAL, not yet run on hardware.
+// LegicHw driver on the Flipper ST25R3916. EXPERIMENTAL.
 //
 //  core (frame level) -> this driver -> ST25R3916
 //    tx: waveform from legic_wave -> FIFO -> stream mode 848 kHz, OOK
-//    rx: 212 kHz subcarrier stream -> FIFO, 1 bit per 4 subcarrier periods
+//    rx: transparent mode, the MCU samples the demodulator on MISO and IRQ per 100us slot
+//
+// The chip's framed stream receiver (FIFO) splits a reply into bursts with
+// dead time between them and loses slots, so rx is sampled directly.
 #pragma once
 
 #include "../core/legic_hw.h"
 
-typedef struct LegicSt25 LegicSt25;
+#define ST25_DBG_SLOTS 6
 
-#define ST25_DBG_BURSTS 6
-#define ST25_DBG_BYTES  2
+typedef enum {
+    St25PinMiso,
+    St25PinIrq,
+    St25PinNum,
+} St25Pin;
 
-// A burst is one continuous reception: the chip ends it after ~47us of silence.
+// SCLK gates the receiver in transparent mode (per ST forum). Under test.
+typedef enum {
+    St25SclkFloat, // left as released by the SPI bus
+    St25SclkHigh, // driven high during rx
+} St25Sclk;
+
+// Demodulator edges per slot in the last rx(), first ST25_DBG_SLOTS slots.
 typedef struct {
-    int32_t t_us; // start-of-receive relative to the slot start
-    uint16_t bits; // FIFO bits, 9.4us each
-    uint8_t data[ST25_DBG_BYTES];
-} St25Burst;
-
-// What the last rx() saw. For Diag.
-typedef struct {
-    uint32_t irq; // chip interrupt flags seen during the rx window
-    St25Burst bursts[ST25_DBG_BURSTS];
-    uint8_t n_bursts;
+    uint16_t edges[St25PinNum][ST25_DBG_SLOTS];
 } St25Dbg;
+
+typedef struct LegicSt25 LegicSt25;
 
 LegicSt25* st25_alloc(void);
 
@@ -35,3 +40,4 @@ const LegicHw* st25_hw(LegicSt25* dev);
 
 const St25Dbg* st25_dbg(const LegicSt25* dev);
 
+void st25_set_sclk(LegicSt25* dev, St25Sclk sclk);

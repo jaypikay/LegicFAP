@@ -44,7 +44,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
-**Diag** (center): one handshake for each of IV 1 to 8, shown full-screen (Back returns) and saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`). Each line: `<iv> e<expected air bits> r<raw decoded>` then one `start_us:fifo_bits:first_bytes` entry per received burst. Run it against `hf legic sim ... --256`. `e` and `r` should match.
+**Diag** (center): handshakes for IV 1 to 4, each with the receiver-enable pin (SCLK) floating (`F`) and driven high (`H`). Shown full-screen (Back returns), saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`). Each line: `<iv><F|H> e<expected air bits> r<decoded>`, then the demodulator edge count per slot (slots 0-5) on MISO (`M`) and IRQ (`I`). Run it against `hf legic sim ... --256`. A working pin shows tens of edges in slots where `e` has a 1 and ~0 elsewhere.
 
 ## Test
 
