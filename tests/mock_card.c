@@ -1,14 +1,18 @@
 #include "mock_card.h"
 #include "legic_crc.h"
+#include "legic_wave.h"
+
 #include <string.h>
 
-#define BIT1_MIN_US  80
+#define RWD_WAIT_US  220
 #define TAG_WAIT_US  330
 #define TAG_BIT_US   100
-#define SLOT_TOL_US  5
 #define TYPE_MIM22   0x0D
 #define TYPE_MIM256  0x1D
-#define TYPE_MIM1024 0x3D
+#define TYPE_BITS    6
+#define RX_BITS      12
+#define ACK_MIM22    0x19
+#define ACK_MIM256   0x39
 
 static uint32_t now(void* c) {
     return ((MockCard*)c)->clock;
@@ -29,22 +33,21 @@ static void put_bits(MockCard* m, uint32_t v, uint8_t n) {
     }
 
     m->resp_len = n;
-    m->resp_pos = 0;
     m->resp_is_ack = false;
 }
 
-static uint32_t get_bits(MockCard* m, const uint8_t* bits, uint32_t n) {
+static uint32_t get_bits(MockCard* m, uint32_t raw, uint8_t n) {
     uint32_t v = 0;
 
-    for(uint32_t i = 0; i < n; i++) {
-        v |= (uint32_t)(bits[i] ^ lprng_bit(&m->prng)) << i;
+    for(uint8_t i = 0; i < n; i++) {
+        v |= ((raw >> i & 1) ^ lprng_bit(&m->prng)) << i;
         lprng_forward(&m->prng, 1);
     }
 
     return v;
 }
 
-static void on_cmd(MockCard* m, uint32_t cmd, uint32_t n) {
+static void on_cmd(MockCard* m, uint32_t cmd, uint8_t n) {
     bool read = cmd & 1;
     uint16_t idx = (cmd >> 1) & ((1u << m->addr_bits) - 1);
 
@@ -52,7 +55,7 @@ static void on_cmd(MockCard* m, uint32_t cmd, uint32_t n) {
         lprng_forward(&m->prng, 2);
         uint8_t v = idx < m->size ? m->mem[idx] : 0;
         uint8_t crc = legic_crc4(cmd, m->cmd_bits, v);
-        put_bits(m, v | crc << 8, 12);
+        put_bits(m, v | crc << 8, RX_BITS);
         lprng_forward(&m->prng, 1);
         return;
     }
@@ -69,41 +72,26 @@ static void on_cmd(MockCard* m, uint32_t cmd, uint32_t n) {
     lprng_forward(&m->prng, 3);
     m->mem[idx] = v;
     m->resp_is_ack = true;
-    m->resp_pos = 0;
     m->resp_len = m->ack_slot;
 }
 
-// Called when the reader switches to RX: the TX frame is complete.
-static void end_of_frame(MockCard* m) {
-    uint8_t bits[MOCK_PAUSE_MAX];
-    uint32_t n = m->n_pauses ? m->n_pauses - 1 : 0;
-
-    for(uint32_t i = 0; i < n; i++) {
-        bits[i] = (m->pauses[i + 1] - m->pauses[i]) >= BIT1_MIN_US;
-    }
-
-    m->n_pauses = 0;
+static void on_frame(MockCard* m, uint32_t raw, uint8_t n) {
     m->resp_len = 0;
 
     if(m->state == MockIdle) {
-        LegicPrng zero;
-        lprng_init(&zero, 0);
-        uint8_t iv = 0;
-        for(uint32_t i = 0; i < n; i++) {
-            iv |= (bits[i] ^ lprng_bit(&zero)) << i;
-        }
+        uint8_t iv = raw & 0x7F; // IV is sent with an all-zero keystream
         lprng_init(&m->prng, iv);
         lprng_forward(&m->prng, 2);
-        put_bits(m, m->type, 6);
+        put_bits(m, m->type, TYPE_BITS);
         lprng_forward(&m->prng, 3);
         m->state = MockWaitAck;
         return;
     }
 
     if(m->state == MockWaitAck) {
-        uint32_t ack = get_bits(m, bits, n);
-        bool ok = (m->type == TYPE_MIM22 && ack == 0x19) || (m->type != TYPE_MIM22 && ack == 0x39);
-        m->state = ok ? MockSession : MockDead;
+        uint32_t ack = get_bits(m, raw, n);
+        uint32_t want = m->type == TYPE_MIM22 ? ACK_MIM22 : ACK_MIM256;
+        m->state = ack == want ? MockSession : MockDead;
         return;
     }
 
@@ -112,77 +100,69 @@ static void end_of_frame(MockCard* m) {
     }
 
     lprng_forward(&m->prng, 2);
-    uint32_t cmd = get_bits(m, bits, n);
-    on_cmd(m, cmd, n);
+    on_cmd(m, get_bits(m, raw, n), n);
 }
 
-static void carrier(void* c, LegicCarrier s) {
-    MockCard* m = c;
-
-    if(s == LegicCarrierPause && m->carrier != LegicCarrierPause && m->n_pauses < MOCK_PAUSE_MAX) {
-        m->pauses[m->n_pauses++] = m->clock;
+static void check_at(MockCard* m, uint32_t actual, uint32_t expect) {
+    if(actual != expect) {
+        m->timing_errors++;
     }
-
-    if(s == LegicCarrierOn) {
-        m->frame_end = m->clock;
-    }
-
-    m->carrier = s;
 }
 
-static void mode(void* c, LegicMode md) {
+static void tx(void* c, uint32_t bits, uint8_t len, uint32_t start) {
     MockCard* m = c;
 
-    // A mode switch ends the pending reader frame.
-    if(m->n_pauses > 0 && m->present) {
-        end_of_frame(m);
+    // Reader must wait RWD_WAIT after the tag frame (not checked after power-up).
+    if(m->rx_done) {
+        check_at(m, start, m->rx_end + RWD_WAIT_US);
     }
 
-    if(md == LegicModeRx) {
-        m->resp_pos = 0;
-        m->last_sample = 0;
+    wait_until(m, start);
+    m->tx_end = start + legic_tx_us(bits, len);
+    m->clock = m->tx_end;
+    m->rx_done = false;
+
+    if(m->present) {
+        on_frame(m, bits, len);
     }
+}
+
+static uint64_t rx(void* c, uint8_t slots, uint32_t start) {
+    MockCard* m = c;
+    uint64_t raw = 0;
+
+    check_at(m, start, m->tx_end + TAG_WAIT_US);
+
+    for(uint8_t i = 0; m->present && i < slots && i < m->resp_len; i++) {
+        bool bit = m->resp_is_ack ? (uint32_t)i + 1 == m->resp_len : m->resp[i];
+        raw |= (uint64_t)bit << i;
+    }
+
+    // ACK: the card's keystream runs per slot up to and including the ACK.
+    if(m->present && m->resp_is_ack) {
+        lprng_forward(&m->prng, m->resp_len);
+    }
+
+    uint8_t used = m->resp_is_ack && m->resp_len ? m->resp_len : slots;
+    m->rx_end = start + used * TAG_BIT_US;
+    m->clock = start + slots * TAG_BIT_US;
+    m->rx_done = true;
+
+    return raw;
 }
 
 static void field(void* c, LegicField f) {
     MockCard* m = c;
 
-    m->field = f == LegicFieldOn;
+    (void)f;
     m->state = MockIdle;
-    m->n_pauses = 0;
-}
-
-static bool rx_bit(void* c) {
-    MockCard* m = c;
-    uint32_t expect = m->last_sample ? m->last_sample + TAG_BIT_US : m->frame_end + TAG_WAIT_US;
-
-    if((int32_t)(m->clock - expect) > SLOT_TOL_US || (int32_t)(expect - m->clock) > SLOT_TOL_US) {
-        m->timing_errors++;
-    }
-
-    m->last_sample = m->clock;
-    m->clock += 95;
-
-    if(!m->present) {
-        return false;
-    }
-
-    uint32_t pos = m->resp_pos++;
-
-    // ACK is plain, but the keystream still runs per slot.
-    if(m->resp_is_ack) {
-        lprng_forward(&m->prng, 1);
-        return pos + 1 == m->resp_len;
-    }
-
-    return pos < m->resp_len ? m->resp[pos] : 0;
+    m->rx_done = false;
 }
 
 void mock_init(MockCard* m, uint8_t type, MockPresence presence) {
     memset(m, 0, sizeof(*m));
     m->type = type;
     m->present = presence == MockPresent;
-    m->carrier = LegicCarrierOn;
     m->ack_slot = 4;
 
     switch(type) {
@@ -218,8 +198,7 @@ LegicHw mock_hw(MockCard* m) {
         .now_us = now,
         .wait_until = wait_until,
         .field = field,
-        .mode = mode,
-        .carrier = carrier,
-        .rx_bit = rx_bit,
+        .tx = tx,
+        .rx = rx,
     };
 }

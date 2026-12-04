@@ -1,10 +1,8 @@
 #include "legic_rf.h"
 #include "legic_crc.h"
+#include "legic_wave.h"
 #include <stddef.h>
 
-#define PAUSE_US        20
-#define BIT0_US         60
-#define BIT1_US         100
 #define RWD_WAIT_US     220 // tag frame end -> reader frame start
 #define TAG_WAIT_US     330 // reader frame end -> tag frame start
 #define TAG_BIT_US      100
@@ -26,93 +24,51 @@
 #define ACK_MIM22       0x19 // READ(0x18) | 1
 #define ACK_MIM256      0x39 // READ(0x38) | 1
 
-// Wrap-safe: waits until t_us, or returns immediately if already past.
-static void wait_to(LegicRf* rf, uint32_t t_us) {
-    rf->hw->wait_until(rf->hw->ctx, t_us);
-}
-
-/*
- *  bit 0:  _|‾‾‾‾‾|__|‾‾‾‾‾‾‾‾‾‾|
- *           20us      pause + 40us carrier   = 60us
- *  bit 1:  pause + 80us carrier              = 100us
- *  end:    one trailing pause
- */
-static void tx_bit(LegicRf* rf, uint8_t bit) {
-    const LegicHw* hw = rf->hw;
-
-    hw->carrier(hw->ctx, LegicCarrierPause);
-    rf->last_end += PAUSE_US;
-    wait_to(rf, rf->last_end);
-
-    hw->carrier(hw->ctx, LegicCarrierOn);
-    rf->last_end += (bit ? BIT1_US : BIT0_US) - PAUSE_US;
-    wait_to(rf, rf->last_end);
-}
-
 // Bits go out LSB first, XORed with the keystream.
 static void tx_frame(LegicRf* rf, uint32_t frame, uint8_t len) {
-    const LegicHw* hw = rf->hw;
-
-    hw->mode(hw->ctx, LegicModeTx);
-    rf->last_end += RWD_WAIT_US;
-    wait_to(rf, rf->last_end);
+    uint32_t raw = 0;
 
     for(uint8_t i = 0; i < len; i++) {
-        tx_bit(rf, ((frame >> i) & 1) ^ lprng_bit(&rf->prng));
+        raw |= (((frame >> i) & 1) ^ lprng_bit(&rf->prng)) << i;
         lprng_forward(&rf->prng, 1);
     }
 
-    hw->carrier(hw->ctx, LegicCarrierPause);
-    rf->last_end += PAUSE_US;
-    wait_to(rf, rf->last_end);
-    hw->carrier(hw->ctx, LegicCarrierOn);
-}
-
-static void rx_begin(LegicRf* rf) {
-    rf->hw->mode(rf->hw->ctx, LegicModeRx);
-    rf->last_end += TAG_WAIT_US;
-    wait_to(rf, rf->last_end);
-}
-
-// Samples one tag bit slot. rx_bit only covers ~95us, so resync to 100us.
-static uint8_t rx_slot(LegicRf* rf) {
-    uint8_t bit = rf->hw->rx_bit(rf->hw->ctx);
-
-    rf->last_end += TAG_BIT_US;
-    wait_to(rf, rf->last_end);
-
-    return bit;
+    uint32_t start = rf->last_end + RWD_WAIT_US;
+    rf->hw->tx(rf->hw->ctx, raw, len, start);
+    rf->last_end = start + legic_tx_us(raw, len);
 }
 
 // Returns the decoded frame. *raw gets the undecoded bits: 0 means silence.
 static uint32_t rx_frame(LegicRf* rf, uint8_t len, uint32_t* raw) {
+    uint32_t start = rf->last_end + TAG_WAIT_US;
     uint32_t frame = 0;
-    *raw = 0;
 
-    rx_begin(rf);
+    *raw = (uint32_t)rf->hw->rx(rf->hw->ctx, len, start);
+    rf->last_end = start + len * TAG_BIT_US;
 
     for(uint8_t i = 0; i < len; i++) {
-        uint32_t bit = rx_slot(rf);
-        *raw |= bit << i;
-        frame |= (bit ^ lprng_bit(&rf->prng)) << i;
+        frame |= ((*raw >> i & 1) ^ lprng_bit(&rf->prng)) << i;
         lprng_forward(&rf->prng, 1);
     }
 
     return frame;
 }
 
-// Unencrypted '1' within ACK_SLOTS slots. The keystream runs per slot.
+// Unencrypted '1' within ACK_SLOTS slots. The keystream runs per slot up to it.
 static bool rx_ack(LegicRf* rf) {
-    rx_begin(rf);
+    uint32_t start = rf->last_end + TAG_WAIT_US;
+    uint64_t raw = rf->hw->rx(rf->hw->ctx, ACK_SLOTS, start);
 
     for(uint8_t i = 0; i < ACK_SLOTS; i++) {
-        uint8_t ack = rx_slot(rf);
         lprng_forward(&rf->prng, 1);
 
-        if(ack) {
+        if(raw >> i & 1) {
+            rf->last_end = start + (i + 1) * TAG_BIT_US;
             return true;
         }
     }
+
+    rf->last_end = start + ACK_SLOTS * TAG_BIT_US;
 
     return false;
 }
@@ -163,7 +119,7 @@ LegicStatus legic_connect(LegicRf* rf, uint8_t iv, LegicCard* card) {
 
     hw->field(hw->ctx, LegicFieldOn);
     rf->last_end = hw->now_us(hw->ctx) + POWER_UP_US;
-    wait_to(rf, rf->last_end);
+    hw->wait_until(hw->ctx, rf->last_end);
 
     lprng_init(&rf->prng, 0);
     tx_frame(rf, iv, IV_BITS);

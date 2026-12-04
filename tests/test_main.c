@@ -1,10 +1,11 @@
 #include "legic_crc.h"
 #include "legic_rf.h"
 #include "mock_card.h"
+#include "test_wave.h"
 #include <stdio.h>
 #include <string.h>
 
-static int fails;
+int fails;
 
 #define CHECK(c)                                                  \
     do {                                                          \
@@ -165,6 +166,7 @@ static void test_reference(const char* path) {
 }
 
 int main(int argc, char** argv) {
+    test_wave();
     test_reference(REF_DUMP);
 
     for(int i = 1; i < argc; i++) {

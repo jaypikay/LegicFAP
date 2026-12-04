@@ -1,19 +1,11 @@
-// Hardware abstraction. Implemented by the RF driver (or a test mock).
+// Hardware abstraction, frame level. Implemented by the RF driver (or a test mock).
 // Time is in microseconds, free-running, wrap-safe.
+//
+//  core:   computes keystream, bit timing, frame start times
+//  driver: puts frames on air at those times, samples tag slots
 #pragma once
 
-#include <stdbool.h>
 #include <stdint.h>
-
-typedef enum {
-    LegicCarrierOn,
-    LegicCarrierPause,
-} LegicCarrier;
-
-typedef enum {
-    LegicModeTx,
-    LegicModeRx,
-} LegicMode;
 
 typedef enum {
     LegicFieldOff,
@@ -25,8 +17,8 @@ typedef struct {
     uint32_t (*now_us)(void* ctx);
     void (*wait_until)(void* ctx, uint32_t t_us);
     void (*field)(void* ctx, LegicField state);
-    void (*mode)(void* ctx, LegicMode mode);
-    void (*carrier)(void* ctx, LegicCarrier state);
-    // Blocks ~95us of a 100us tag bit slot, true if subcarrier present.
-    bool (*rx_bit)(void* ctx);
+    // Sends raw reader bits (keystream applied, LSB first) starting at start_us.
+    void (*tx)(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us);
+    // Samples `slots` 100us tag slots, first at start_us. Raw bits, LSB first.
+    uint64_t (*rx)(void* ctx, uint8_t slots, uint32_t start_us);
 } LegicHw;

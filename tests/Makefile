@@ -1,5 +1,5 @@
 CFLAGS = -Wall -Wextra -g -I../core -DREF_DUMP='"$(REF_DUMP)"'
-SRC = test_main.c mock_card.c ../core/legic_rf.c ../core/legic_prng.c ../core/legic_crc.c
+SRC = test_main.c test_wave.c mock_card.c ../core/legic_wave.c ../core/legic_rf.c ../core/legic_prng.c ../core/legic_crc.c
 DUMP_DIR ?= /home/jpk/workspace/nfc/dumps
 REF_DUMP ?= $(DUMP_DIR)/hf-legic-7919687D-dump.bin
 DUMPS ?= $(wildcard $(DUMP_DIR)/hf-legic-*.bin)
