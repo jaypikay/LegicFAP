@@ -15,3 +15,15 @@ void st25_free(LegicSt25* dev);
 
 // Valid until st25_free().
 const LegicHw* st25_hw(LegicSt25* dev);
+
+#define ST25_EDGE_LOG 8
+
+typedef enum {
+    St25PauseLow,
+    St25PauseHigh,
+} St25Pause;
+
+void st25_set_pause(LegicSt25* dev, St25Pause level);
+
+// Edge counts of the first ST25_EDGE_LOG rx slots since the last field on.
+const uint16_t* st25_edges(const LegicSt25* dev);

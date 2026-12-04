@@ -31,6 +31,7 @@ typedef struct {
     const LegicHw* hw;
     LegicPrng prng;
     uint32_t last_end;
+    uint32_t raw_type; // undecoded type slots of last connect, 0 = silence
 } LegicRf;
 
 void legic_rf_init(LegicRf* rf, const LegicHw* hw);

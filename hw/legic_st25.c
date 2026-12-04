@@ -11,12 +11,12 @@
 #define RX_EDGE_MIN     20 // 212 kHz * ~95us = ~20 edges when subcarrier present
 #define FIELD_SETTLE_MS 5
 
-// Level on MOSI that makes the field pause. Verify with a scope.
-#define PAUSE_LEVEL true
-
 struct LegicSt25 {
     LegicHw hw;
     uint32_t cyc_per_us;
+    bool pause_level; // MOSI level that pauses the field
+    uint16_t edges[ST25_EDGE_LOG];
+    uint8_t n_edges;
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -35,11 +35,11 @@ static void wait_until(void* ctx, uint32_t t_us) {
     }
 }
 
-static void enter_transparent(void) {
+static void enter_transparent(const LegicSt25* dev) {
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
     furi_hal_spi_bus_handle_deinit(spi());
 
-    furi_hal_gpio_write(&gpio_spi_r_mosi, !PAUSE_LEVEL);
+    furi_hal_gpio_write(&gpio_spi_r_mosi, !dev->pause_level);
     furi_hal_gpio_init(&gpio_spi_r_mosi, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
     furi_hal_gpio_init(&gpio_nfc_irq_rfid_pull, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
 }
@@ -50,7 +50,7 @@ static void leave_transparent(void) {
 }
 
 static void field(void* ctx, LegicField state) {
-    UNUSED(ctx);
+    LegicSt25* dev = ctx;
 
     if(state == LegicFieldOff) {
         leave_transparent();
@@ -64,7 +64,8 @@ static void field(void* ctx, LegicField state) {
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
     furi_delay_ms(FIELD_SETTLE_MS);
-    enter_transparent();
+    dev->n_edges = 0;
+    enter_transparent(dev);
 }
 
 // Same RF setup for TX and RX, so nothing to switch.
@@ -74,10 +75,10 @@ static void mode(void* ctx, LegicMode m) {
 }
 
 static void carrier(void* ctx, LegicCarrier state) {
-    UNUSED(ctx);
+    LegicSt25* dev = ctx;
 
     bool pause = state == LegicCarrierPause;
-    furi_hal_gpio_write(&gpio_spi_r_mosi, pause ? PAUSE_LEVEL : !PAUSE_LEVEL);
+    furi_hal_gpio_write(&gpio_spi_r_mosi, pause ? dev->pause_level : !dev->pause_level);
 }
 
 // Counts demodulator edges: 212 kHz subcarrier toggles, silence doesn't.
@@ -97,12 +98,17 @@ static bool rx_bit(void* ctx) {
         last = level;
     }
 
+    if(dev->n_edges < ST25_EDGE_LOG) {
+        dev->edges[dev->n_edges++] = edges;
+    }
+
     return edges >= RX_EDGE_MIN;
 }
 
 LegicSt25* st25_alloc(void) {
     LegicSt25* dev = malloc(sizeof(LegicSt25));
 
+    dev->pause_level = true;
     dev->cyc_per_us = furi_hal_cortex_instructions_per_microsecond();
     dev->hw = (LegicHw){
         .ctx = dev,
@@ -123,4 +129,12 @@ void st25_free(LegicSt25* dev) {
 
 const LegicHw* st25_hw(LegicSt25* dev) {
     return &dev->hw;
+}
+
+void st25_set_pause(LegicSt25* dev, St25Pause level) {
+    dev->pause_level = level == St25PauseHigh;
+}
+
+const uint16_t* st25_edges(const LegicSt25* dev) {
+    return dev->edges;
 }

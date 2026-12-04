@@ -66,3 +66,31 @@ LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
 
     return st;
 }
+
+#define DIAG_SLOTS 6
+
+void svc_diag(LegicSvc* svc, FuriString* out) {
+    static const St25Pause levels[] = {St25PauseLow, St25PauseHigh};
+    static const char* names[] = {"L", "H"};
+
+    furi_string_reset(out);
+
+    for(size_t i = 0; i < COUNT_OF(levels); i++) {
+        LegicCard card = {0};
+
+        st25_set_pause(svc->dev, levels[i]);
+        legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
+        const uint16_t* e = st25_edges(svc->dev);
+        legic_disconnect(&svc->rf);
+
+        furi_string_cat_printf(out, "%s %02lX:", names[i], svc->rf.raw_type);
+
+        for(uint8_t k = 0; k < DIAG_SLOTS; k++) {
+            furi_string_cat_printf(out, " %u", e[k]);
+        }
+
+        furi_string_cat(out, "\n");
+    }
+
+    st25_set_pause(svc->dev, St25PauseHigh);
+}

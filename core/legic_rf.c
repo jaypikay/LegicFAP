@@ -151,6 +151,7 @@ static LegicStatus fill_card(LegicCard* card, uint8_t type) {
 void legic_rf_init(LegicRf* rf, const LegicHw* hw) {
     rf->hw = hw;
     rf->last_end = 0;
+    rf->raw_type = 0;
 }
 
 /*
@@ -171,6 +172,7 @@ LegicStatus legic_connect(LegicRf* rf, uint8_t iv, LegicCard* card) {
     lprng_forward(&rf->prng, 2);
     uint32_t raw = 0;
     uint8_t type = rx_frame(rf, TYPE_BITS, &raw);
+    rf->raw_type = raw;
     lprng_forward(&rf->prng, 3);
 
     // Silence decodes to the keystream. Invalid type + silence = no card.

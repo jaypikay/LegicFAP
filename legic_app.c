@@ -9,7 +9,7 @@ static void show(DialogsApp* dlg, const char* title, const char* text, DialogMes
 
     dialog_message_set_header(msg, title, 0, 0, AlignLeft, AlignTop);
     dialog_message_set_text(msg, text, 0, 14, AlignLeft, AlignTop);
-    dialog_message_set_buttons(msg, "Info", NULL, "Dump");
+    dialog_message_set_buttons(msg, "Info", "Diag", "Dump");
     *btn = dialog_message_show(dlg, msg);
     dialog_message_free(msg);
 }
@@ -45,6 +45,11 @@ int32_t legic_app(void* p) {
 
         if(btn == DialogMessageButtonBack) {
             break;
+        }
+
+        if(btn == DialogMessageButtonCenter) {
+            svc_diag(svc, text);
+            continue;
         }
 
         LegicCard card = {0};

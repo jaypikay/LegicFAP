@@ -44,6 +44,8 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
 
+**Diag** (center): runs the handshake with each pause polarity (L, H). Shows the raw type bits, then demodulator edge counts for the 6 reply slots.
+
 ## Test
 
 Host only, no Flipper needed:
