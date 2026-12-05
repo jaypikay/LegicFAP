@@ -1,5 +1,6 @@
 #include "legic_svc.h"
 #include "hw/legic_st25.h"
+#include "core/legic_wave.h"
 
 #include <furi.h>
 #include <storage/storage.h>
@@ -8,6 +9,7 @@
 #define PATH_MAX_LEN 64
 #define DIAG_PATH DUMP_DIR "/diag.txt"
 #define LAST_PATH DUMP_DIR "/last.txt"
+#define BINS_PATH DUMP_DIR "/bins.txt"
 
 struct LegicSvc {
     LegicSt25* dev;
@@ -46,8 +48,33 @@ static void log_last(LegicSvc* svc, const char* op, LegicStatus st, const LegicC
         furi_string_cat_printf(log, " %u", st25_dbg(svc->dev)->edges[k]);
     }
 
+    furi_string_cat_printf(
+        log,
+        " phase %d leave %ld decode %ld slack",
+        st25_dbg(svc->dev)->phase,
+        st25_dbg(svc->dev)->leave_us,
+        st25_dbg(svc->dev)->decode_us);
+
+    for(uint8_t k = 0; k < st25_dbg(svc->dev)->n_tx; k++) {
+        furi_string_cat_printf(
+            log, " %d/%d", st25_dbg(svc->dev)->tx_slack_us[k], st25_dbg(svc->dev)->tx_prep_us[k]);
+    }
+
     furi_string_cat(log, "\n");
     write_text(LAST_PATH, log);
+
+    // Edge counts per 5us bin of the type reply: the demodulator's envelope.
+    const uint16_t* cum = NULL;
+    size_t n = st25_first_bins(svc->dev, &cum);
+
+    furi_string_reset(log);
+
+    for(size_t i = 0; i < n; i++) {
+        furi_string_cat_printf(log, "%u ", cum[i + 1] - cum[i]);
+    }
+
+    furi_string_cat(log, "\n");
+    write_text(BINS_PATH, log);
     furi_string_free(log);
 }
 
@@ -123,34 +150,67 @@ static void write_text(const char* path, FuriString* text) {
     furi_record_close(RECORD_STORAGE);
 }
 
-#define DIAG_IV_FIRST 1
-#define DIAG_IV_LAST  8
-#define DIAG_TYPE     0x1D // MIM256, what the Proxmark sim answers
+#define DIAG_RUNS     3
+#define DIAG_ONSET    2 // edges in one 5us bin that count as subcarrier
+#define DIAG_EXPECT   0x19 // on-air type reply for IV 01 and a 1D card
+#define DIAG_NONE     -1
 
-// One handshake per IV, one line each. Screen and DIAG_PATH get the same text:
-//   "<iv> e<expected air> r<decoded> <edges per slot 0-5>"
-// e = what a 1D card puts on air, r = what the reader decoded. Edges are the
-// demodulator transitions on MISO. Example: "1 e19 r19 58 0 0 32 69 0".
+// First bin (as us after the nominal slot start) with subcarrier in `slot`,
+// DIAG_NONE if none within the slot.
+static int32_t onset(const uint16_t* cum, size_t n, uint8_t slot) {
+    size_t from = (LEGIC_BIN_LEAD_US + slot * 100) / LEGIC_BIN_US;
+    size_t to = from + 100 / LEGIC_BIN_US;
+
+    for(size_t i = from; i < to && i < n; i++) {
+        if(cum[i + 1] - cum[i] >= DIAG_ONSET) {
+            return (int32_t)(i - from) * LEGIC_BIN_US;
+        }
+    }
+
+    return DIAG_NONE;
+}
+
+// Per receiver variant, DIAG_RUNS handshakes with IV 01 against a 1D card.
+// One line per variant: "<v> <ok>/<runs> <slot0 onset>,<slot3 onset> ..."
+// Onset = us after the nominal slot start where the subcarrier first shows,
+// "-" if not at all. Good: small onsets and ok == runs. Example: "1 3/3 10,5 15,5 10,0".
 void svc_diag(LegicSvc* svc, FuriString* out) {
     furi_string_reset(out);
 
-    for(uint8_t iv = DIAG_IV_FIRST; iv <= DIAG_IV_LAST; iv++) {
-        LegicCard card = {0};
+    for(uint8_t v = 0; v < St25RxVarNum; v++) {
+        FuriString* line = furi_string_alloc();
+        uint8_t ok = 0;
 
-        boost();
-        legic_connect(&svc->rf, iv, &card);
-        legic_disconnect(&svc->rf);
-        unboost();
+        st25_set_var(svc->dev, v);
 
-        furi_string_cat_printf(
-            out, "%u e%02X r%02lX", iv, legic_type_air(iv, DIAG_TYPE), svc->rf.raw_type);
+        for(uint8_t r = 0; r < DIAG_RUNS; r++) {
+            LegicCard card = {0};
 
-        for(uint8_t k = 0; k < ST25_DBG_SLOTS; k++) {
-            furi_string_cat_printf(out, " %u", st25_dbg(svc->dev)->edges[k]);
+            boost();
+            legic_connect(&svc->rf, LEGIC_DEFAULT_IV, &card);
+            legic_disconnect(&svc->rf);
+            unboost();
+
+            ok += svc->rf.raw_type == DIAG_EXPECT;
+
+            const uint16_t* cum = NULL;
+            size_t n = st25_first_bins(svc->dev, &cum);
+
+            for(uint8_t k = 0; k < 2; k++) {
+                int32_t o = onset(cum, n, k ? 3 : 0);
+
+                if(o == DIAG_NONE) {
+                    furi_string_cat(line, k ? ",-" : " -");
+                } else {
+                    furi_string_cat_printf(line, k ? ",%ld" : " %ld", o);
+                }
+            }
         }
 
-        furi_string_cat(out, "\n");
+        furi_string_cat_printf(out, "%u %u/%u%s\n", v, ok, DIAG_RUNS, furi_string_get_cstr(line));
+        furi_string_free(line);
     }
 
+    st25_set_var(svc->dev, St25RxIso15693);
     write_text(DIAG_PATH, out);
 }

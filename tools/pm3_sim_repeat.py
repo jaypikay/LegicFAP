@@ -1,10 +1,10 @@
 # Starts the Proxmark LEGIC sim, relaunches the app, presses a button N times
-# and prints last.txt after each press. Usage: pm3_sim_repeat.py <left|right> <n> [wait_s]
+# and prints last.txt after each press. Usage: pm3_sim_repeat.py <left|right> <n> [wait_s] [--trace]
 # Needs both serial ports free.
 import pexpect, subprocess, sys, time
 
 key, n = sys.argv[1], int(sys.argv[2])
-wait = sys.argv[3] if len(sys.argv) > 3 else "2.5"
+wait = sys.argv[3] if len(sys.argv) > 3 and not sys.argv[3].startswith("--") else "2.5"
 port = subprocess.check_output("readlink -f /dev/serial/by-id/usb-Flipper*", shell=True, text=True).strip()
 FZ = "/home/jpk/.ufbt/toolchain/x86_64-linux/bin/python3.11"
 CLI = "/home/jpk/dev/LegicFAP/tools/flipper_cli.py"
@@ -30,4 +30,10 @@ for i in range(n):
 
 child.send("\r")
 child.expect("pm3 -->", timeout=30)
+
+if "--trace" in sys.argv:
+    child.sendline("hf legic list")
+    child.expect("pm3 -->", timeout=30)
+    print(child.before)
+
 child.sendline("quit")

@@ -1,15 +1,14 @@
 #include "legic_wave.h"
 
+#include <stdbool.h>
+
 #include <string.h>
 
 #define FC_KHZ        13560
-#define TICK_FC       16
+#define TICK_FC       64
 #define US_PER_MS     1000
 
-// Measured: one FIFO bit per 9.44us (2 subcarrier periods), 75us per byte.
-#define RX_BIT_US_X100 944
 #define SLOT_US        100
-#define SLOT_MIN_ONES  6 // of ~10.6 fifo bits per slot
 #define MAX_SLOTS      64
 
 uint32_t legic_tx_us(uint32_t bits, uint8_t len) {
@@ -59,22 +58,142 @@ size_t legic_wave(uint32_t bits, uint8_t len, uint8_t* out, size_t out_size) {
     return ticks;
 }
 
-uint64_t legic_burst_slots(const uint8_t* fifo, size_t bits, int32_t first_bit_us, uint8_t slots) {
-    uint8_t ones[MAX_SLOTS] = {0};
-    uint64_t raw = 0;
+// Slot period in 0.1us: midway between the Proxmark sim (99.1us) and nominal
+// (100us). Over 12 slots they differ by less than one bin, and an ACK has a
+// single '1', so one period is enough and keeps the search fast.
+#define PERIOD_X10      996
 
-    for(size_t j = 0; j < bits; j++) {
-        int32_t t = first_bit_us + (int32_t)(j * RX_BIT_US_X100 / 100);
+#define PHASE_MAX_US    20 // search range around the nominal reply start
+#define WIN_SKIP_US     50 // demodulator ramp-up at the start of a slot (hardware: ~50us)
+#define WIN_TAIL_US     5  // end of the slot, avoid the next one
+#define MIN_ONE_EDGES   12 // weakest '1' over a slot window; below = silence
+#define X10_PER_BIN     (LEGIC_BIN_US * 10)
+// A grid is clean if every slot is below level/4 or above 3*level/4.
+#define CLEAN_DIV       4
 
-        if(t < 0 || t / SLOT_US >= slots || !(fifo[j / 8] >> (j % 8) & 1)) {
-            continue;
-        }
+// The lead and tail keep every window inside the capture, so grid() needs no
+// clipping. The last window ends WIN_TAIL_US before its slot does.
+_Static_assert(LEGIC_BIN_LEAD_US >= PHASE_MAX_US, "lead too short for phase search");
+_Static_assert(LEGIC_BIN_TAIL_US >= PHASE_MAX_US - WIN_TAIL_US, "tail too short");
 
-        ones[t / SLOT_US]++;
+// Per-slot edge sums of the grid at phase_us. Returns its misfit: each slot's
+// distance to the nearer of the two real levels, 0 (silence) and one_level (a
+// settled '1'). A grid that cuts a slot in half scores badly even if the reply
+// is all ones.
+__attribute__((optimize("O2"))) static uint32_t grid(
+    const uint16_t* cum,
+    uint8_t slots,
+    int32_t phase_us,
+    uint16_t one_level,
+    uint16_t* edges) {
+    uint32_t start = (uint32_t)((LEGIC_BIN_LEAD_US + phase_us) * 10);
+    uint32_t misfit = 0;
+
+    for(uint8_t k = 0; k < slots; k++, start += PERIOD_X10) {
+        uint32_t a = (start + WIN_SKIP_US * 10) / X10_PER_BIN;
+        uint32_t b = (start + PERIOD_X10 - WIN_TAIL_US * 10) / X10_PER_BIN;
+        uint16_t e = cum[b] - cum[a];
+        uint16_t up = e > one_level ? 0 : one_level - e;
+
+        misfit += e < up ? e : up;
+        edges[k] = e;
     }
 
-    for(uint8_t k = 0; k < slots && k < MAX_SLOTS; k++) {
-        raw |= (uint64_t)(ones[k] >= SLOT_MIN_ONES) << k;
+    return misfit;
+}
+
+// The settled '1' level: the strongest slot-sized window anywhere.
+static uint16_t one_level(const uint16_t* cum, size_t n_bins) {
+    size_t w = (SLOT_US - WIN_SKIP_US - WIN_TAIL_US) / LEGIC_BIN_US;
+    uint16_t max = 0;
+
+    for(size_t i = 0; i + w <= n_bins; i++) {
+        uint16_t v = cum[i + w] - cum[i];
+        max = v > max ? v : max;
+    }
+
+    return max;
+}
+
+static bool clean(const uint16_t* edges, uint8_t slots, uint16_t level) {
+    for(uint8_t k = 0; k < slots; k++) {
+        uint16_t e = edges[k];
+
+        if(e > level / CLEAN_DIV && e < level - level / CLEAN_DIV) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Tries phases from `center` outward, one bin apart, up to `range` away and
+// within the search limit. Ties keep the phase closest to center.
+static int32_t search(
+    const uint16_t* cum,
+    uint8_t slots,
+    int32_t center,
+    int32_t range,
+    uint16_t level,
+    uint16_t* edges) {
+    int32_t best = center;
+    uint32_t best_misfit = UINT32_MAX;
+
+    for(int32_t step = 0; step <= range; step += LEGIC_BIN_US) {
+        for(int32_t sign = 1; sign >= (step ? -1 : 1); sign -= 2) {
+            int32_t ph = center + sign * step;
+
+            if(ph < -PHASE_MAX_US || ph > PHASE_MAX_US) {
+                continue;
+            }
+
+            uint32_t m = grid(cum, slots, ph, level, edges);
+
+            if(m < best_misfit) {
+                best_misfit = m;
+                best = ph;
+            }
+        }
+    }
+
+    return best;
+}
+
+// Runs inside the 220us gap before the next reader frame: optimize for speed
+// even though the app is built for size.
+__attribute__((optimize("O2"))) uint64_t legic_bin_slots(
+    const uint16_t* cum,
+    size_t n_bins,
+    uint8_t slots,
+    int8_t* phase,
+    uint16_t* slot_edges) {
+    uint16_t edges[MAX_SLOTS] = {0};
+    uint16_t level = one_level(cum, n_bins);
+    uint64_t raw = 0;
+
+    slots = slots > MAX_SLOTS ? MAX_SLOTS : slots;
+
+    // Silence keeps the phase unknown: it says nothing about the timing.
+    if(level >= MIN_ONE_EDGES) {
+        int32_t best = *phase;
+
+        // A known phase is tried alone first; neighbours only if it looks unclean.
+        if(best == LEGIC_PHASE_NONE) {
+            best = search(cum, slots, 0, PHASE_MAX_US, level, edges);
+        } else if(grid(cum, slots, best, level, edges), !clean(edges, slots, level)) {
+            best = search(cum, slots, best, LEGIC_BIN_US, level, edges);
+        }
+
+        grid(cum, slots, best, level, edges);
+        *phase = (int8_t)best;
+
+        for(uint8_t k = 0; k < slots; k++) {
+            raw |= (uint64_t)(2 * edges[k] >= level) << k;
+        }
+    }
+
+    if(slot_edges) {
+        memcpy(slot_edges, edges, slots * sizeof(edges[0]));
     }
 
     return raw;

@@ -7,20 +7,16 @@
 #include <furi_hal_spi.h>
 #include <lib/drivers/st25r3916.h>
 #include <lib/drivers/st25r3916_reg.h>
+#include <stm32wbxx_ll_gpio.h>
 
-#define FIELD_SETTLE_MS 30 // the first ~25ms after wake receive nothing (Diag)
+#define FIELD_SETTLE_MS 100 // after wake the receiver needs time; 5ms failed, 30ms mostly worked
 #define TAG_BIT_US      100
-#define WAVE_BYTES      320 // 2.3ms / 1.18us / 8, longest write frame
+#define WAVE_BYTES      64 // 2.3ms / 4.72us / 8, longest write frame
 // Chip delay from the end of the transmit command to the first tick on air. Unmeasured.
 #define TX_START_US     2
 
-// Sample late in each slot: the demodulator needs ~50us to ramp up after the
-// subcarrier starts (first '1' after a '0' read 15-25 edges over 10-90us), and
-// a '0' after a '1' shows a short tail at its start.
-#define SLOT_FROM_US    50
-#define SLOT_TO_US      95
-// Over 45us a settled '1' gives ~35-40 edges, a '0' about 0.
-#define SLOT_MIN_EDGES  12
+#define MAX_BINS LEGIC_BINS(LEGIC_MAX_SLOTS)
+#define PHASE_KINDS 3
 
 // No-response timer counts in 64/fc = 4.72us steps.
 #define TIMER_STEP_NS   4720
@@ -34,6 +30,13 @@ struct LegicSt25 {
     uint32_t us;
     St25Dbg dbg;
     __FuriCriticalInfo crit;
+    uint16_t* cum; // running edge totals per bin, see legic_bin_slots
+    // Reply timing found this session, per reply length (type, read, ACK): the
+    // phase relative to our frame end differs between frame lengths.
+    int8_t phase[PHASE_KINDS];
+    uint16_t* first_cum; // copy of the first rx's bins, for Diag
+    size_t first_n;
+    St25RxVar var;
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -65,12 +68,29 @@ static uint16_t timer_steps(uint32_t us) {
 
 // Poller init left a 424 kHz ISO15693 setup. Switch the stream mode to LEGIC.
 // The mask-receive timer stays at the chip default: any value we set broke rx.
+static void config_rx_var(St25RxVar var) {
+    static const uint8_t hz[St25RxVarNum] = {
+        [St25RxHz60_200] = ST25R3916_REG_RX_CONF1_hz_60_200khz,
+        [St25RxHz40_80] = ST25R3916_REG_RX_CONF1_hz_40_80khz,
+        [St25RxHz60_400] = ST25R3916_REG_RX_CONF1_hz_60_400khz,
+        [St25RxHz60_200Mixer] = ST25R3916_REG_RX_CONF1_hz_60_200khz,
+    };
+
+    if(var != St25RxIso15693 && var != St25RxMixer) {
+        st25r3916_change_reg_bits(spi(), ST25R3916_REG_RX_CONF1, ST25R3916_REG_RX_CONF1_hz_mask, hz[var]);
+    }
+
+    if(var == St25RxMixer || var == St25RxHz60_200Mixer) {
+        st25r3916_set_reg_bits(spi(), ST25R3916_REG_RX_CONF2, ST25R3916_REG_RX_CONF2_amd_sel_mixer);
+    }
+}
+
 static void config_stream(void) {
     st25r3916_write_reg(
         spi(),
         ST25R3916_REG_STREAM_MODE,
         ST25R3916_REG_STREAM_MODE_scf_sc212 | ST25R3916_REG_STREAM_MODE_scp_4pulses |
-            ST25R3916_REG_STREAM_MODE_stx_848);
+            ST25R3916_REG_STREAM_MODE_stx_212);
     st25r3916_clear_reg_bits(
         spi(),
         ST25R3916_REG_CORR_CONF2,
@@ -116,12 +136,16 @@ static void field(void* ctx, LegicField state) {
     furi_hal_nfc_set_mode(FuriHalNfcModePoller, FuriHalNfcTechIso15693);
     furi_hal_nfc_poller_field_on();
     config_stream();
+    config_rx_var(dev->var);
 
     // No chip interrupts are used: the core times frames and rx samples the pin.
     st25r3916_get_irq(spi());
     st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
 
     furi_delay_ms(FIELD_SETTLE_MS);
+    dev->dbg.n_tx = 0;
+    memset(dev->phase, LEGIC_PHASE_NONE, sizeof(dev->phase));
+    dev->first_n = 0;
     dev->crit = __furi_critical_enter();
 }
 
@@ -130,12 +154,19 @@ static void field(void* ctx, LegicField state) {
 // still sends the final pause, or the card misses the end of the frame.
 static uint32_t tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
     LegicSt25* dev = ctx;
+    uint32_t entered = now_us(ctx);
     uint8_t wave[WAVE_BYTES];
     size_t ticks = legic_wave(bits, len, wave, sizeof(wave));
     furi_check(ticks > 0);
 
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_CLEAR_FIFO);
     st25r3916_write_fifo(spi(), wave, ticks);
+
+    if(dev->dbg.n_tx < ST25_DBG_TX) {
+        dev->dbg.tx_slack_us[dev->dbg.n_tx] = (int16_t)(int32_t)(start_us - entered);
+        dev->dbg.tx_prep_us[dev->dbg.n_tx] = (int16_t)(int32_t)(now_us(ctx) - entered);
+        dev->dbg.n_tx++;
+    }
 
     wait_until(ctx, start_us);
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSMIT_WITHOUT_CRC);
@@ -154,65 +185,113 @@ static bool pin_high(const GpioPin* pin) {
 }
 
 // The chip's own interrupt would fire at up to 424 kHz in transparent mode.
-// SCLK enables the receiver in transparent mode: floating it received poorly.
+// Pin mode switches by register: the HAL's gpio_init takes ~10us per pin and
+// the transparent-mode exit sits in the 220us gap. The SPI alternate function
+// stays set, so switching MODER back is enough.
+static void pin_mode(const GpioPin* pin, uint32_t mode) {
+    LL_GPIO_SetPinMode(pin->port, pin->pin, mode);
+}
+
+/*
+ *  In transparent mode MOSI modulates the field directly (high = pause, seen by
+ *  the Proxmark sim as an extra bit; Momentum's own transparent setup also
+ *  holds it low). Any stray pause makes the card see a frame start and drop
+ *  the session, so MOSI is a GPIO held low (carrier on) from right after the
+ *  command until transparent mode ends, and transparent mode is ended by CS
+ *  while MOSI is still held.
+ *
+ *    MOSI  SPI | GPIO low ...................... | SPI
+ *    CS    cmd |                                 |_|  (exit) then SPI pins back
+ *    SCLK  SPI | GPIO high (receiver enable)     | SPI
+ */
 static void enter_transparent(void) {
     furi_hal_gpio_disable_int_callback(&gpio_nfc_irq_rfid_pull);
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
-    furi_hal_spi_bus_handle_deinit(spi());
 
-    furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
+    furi_hal_gpio_write(&gpio_spi_r_mosi, false);
+    pin_mode(&gpio_spi_r_mosi, LL_GPIO_MODE_OUTPUT);
     furi_hal_gpio_write(&gpio_spi_r_sck, true);
-    furi_hal_gpio_init(&gpio_spi_r_sck, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
+    pin_mode(&gpio_spi_r_sck, LL_GPIO_MODE_OUTPUT);
+    pin_mode(&gpio_spi_r_miso, LL_GPIO_MODE_INPUT);
 }
 
 static void leave_transparent(void) {
-    furi_hal_spi_bus_handle_init(spi());
-    st25r3916_direct_cmd(spi(), ST25R3916_CMD_STOP);
+    furi_hal_gpio_write(&gpio_nfc_cs, false);
+    furi_hal_gpio_write(&gpio_nfc_cs, true);
+
+    pin_mode(&gpio_spi_r_miso, LL_GPIO_MODE_ALTERNATE);
+    pin_mode(&gpio_spi_r_mosi, LL_GPIO_MODE_ALTERNATE);
+    pin_mode(&gpio_spi_r_sck, LL_GPIO_MODE_ALTERNATE);
     furi_hal_gpio_enable_int_callback(&gpio_nfc_irq_rfid_pull);
 }
 
-// Counts demodulator edges on MISO late in one slot. 1 = subcarrier.
-// The IRQ pin never toggled in Diag, so it is not sampled. Edge counts of the
-// first slots are kept for Diag.
-static bool sample_slot(LegicSt25* dev, uint8_t slot, uint32_t slot_start_us) {
-    wait_until(dev, slot_start_us + SLOT_FROM_US);
+// Counts demodulator edges on MISO in LEGIC_BIN_US bins from first_us on, as
+// running totals. The core recovers the slot grid from these.
+static void capture_bins(LegicSt25* dev, uint32_t first_us, size_t n) {
+    uint32_t bin_cyc = LEGIC_BIN_US * dev->cyc_per_us;
+    uint16_t total = 0;
 
-    uint32_t end = DWT->CYCCNT + (SLOT_TO_US - SLOT_FROM_US) * dev->cyc_per_us;
+    wait_until(dev, first_us);
+
+    uint32_t t = DWT->CYCCNT;
     bool last = pin_high(&gpio_spi_r_miso);
-    uint16_t edges = 0;
+    dev->cum[0] = 0;
 
-    while((int32_t)(end - DWT->CYCCNT) > 0) {
-        bool level = pin_high(&gpio_spi_r_miso);
+    for(size_t i = 0; i < n; i++) {
+        t += bin_cyc;
 
-        edges += level != last;
-        last = level;
+        while((int32_t)(t - DWT->CYCCNT) > 0) {
+            bool level = pin_high(&gpio_spi_r_miso);
+
+            total += level != last;
+            last = level;
+        }
+
+        dev->cum[i + 1] = total;
     }
-
-    if(slot < ST25_DBG_SLOTS) {
-        dev->dbg.edges[slot] = edges;
-    }
-
-    return edges >= SLOT_MIN_EDGES;
 }
 
 static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
     LegicSt25* dev = ctx;
-    uint64_t raw = 0;
+    size_t n = LEGIC_BINS(slots);
+    uint16_t edges[LEGIC_MAX_SLOTS];
 
-    memset(dev->dbg.edges, 0, sizeof(dev->dbg.edges));
     enter_transparent();
+    capture_bins(dev, start_us - LEGIC_BIN_LEAD_US, n);
 
-    for(uint8_t k = 0; k < slots; k++) {
-        raw |= (uint64_t)sample_slot(dev, k, start_us + k * TAG_BIT_US) << k;
+    uint32_t t0 = now_us(dev);
+    leave_transparent();
+    uint32_t t1 = now_us(dev);
+    int8_t* phase = &dev->phase[slots <= 6 ? 0 : slots <= 12 ? 1 : 2];
+
+    // A full phase search over 12 slots does not fit in the 220us gap. Start
+    // from the type reply's phase: it differs by a few us at most.
+    if(*phase == LEGIC_PHASE_NONE) {
+        *phase = dev->phase[0];
     }
 
-    leave_transparent();
+    uint64_t raw = legic_bin_slots(dev->cum, n, slots, phase, edges);
+    dev->dbg.phase = *phase;
+
+    if(dev->first_n == 0) {
+        memcpy(dev->first_cum, dev->cum, (n + 1) * sizeof(dev->cum[0]));
+        dev->first_n = n;
+    }
+    uint32_t t2 = now_us(dev);
+
+    dev->dbg.leave_us = MAX(dev->dbg.leave_us, (int32_t)(t1 - t0));
+    dev->dbg.decode_us = MAX(dev->dbg.decode_us, (int32_t)(t2 - t1));
+    memcpy(dev->dbg.edges, edges, MIN(slots, ST25_DBG_SLOTS) * sizeof(edges[0]));
 
     return raw;
 }
 
 LegicSt25* st25_alloc(void) {
     LegicSt25* dev = malloc(sizeof(LegicSt25));
+    dev->cum = malloc((MAX_BINS + 1) * sizeof(uint16_t));
+    dev->first_cum = malloc((MAX_BINS + 1) * sizeof(uint16_t));
+    dev->first_n = 0;
+    dev->var = St25RxIso15693;
 
     dev->cyc_per_us = furi_hal_cortex_instructions_per_microsecond();
     dev->last_cyc = DWT->CYCCNT;
@@ -232,6 +311,8 @@ LegicSt25* st25_alloc(void) {
 }
 
 void st25_free(LegicSt25* dev) {
+    free(dev->cum);
+    free(dev->first_cum);
     free(dev);
 }
 
@@ -241,4 +322,14 @@ const LegicHw* st25_hw(LegicSt25* dev) {
 
 const St25Dbg* st25_dbg(const LegicSt25* dev) {
     return &dev->dbg;
+}
+
+size_t st25_first_bins(const LegicSt25* dev, const uint16_t** cum) {
+    *cum = dev->first_cum;
+
+    return dev->first_n;
+}
+
+void st25_set_var(LegicSt25* dev, St25RxVar var) {
+    dev->var = var;
 }

@@ -1,61 +1,68 @@
 # Status
 
-Pausing. Build and host tests pass. Hardware: handshake works, reads do not.
+Build and host tests pass. Against the Proxmark sim: handshake reliable,
+Info 2/8, one full Dump byte-identical to the Proxmark reference
+(`hf-legic-7919687D-dump.bin`). Not yet tried on the real card.
 
-## Works (verified on Flipper + Proxmark sim)
+## FAP or firmware?
 
-- Tx: frame streamed from ST25R3916 FIFO (stx_848). Sim decodes every IV.
-- Handshake: IV, type reply, ACK. Type `1D` decoded.
-- First read after the ACK (reads 1 in `last.txt`).
-- Rx: transparent mode, SCLK driven high, count MISO edges per 100us slot,
-  threshold 24. Verified: raw `5DF` decodes to UID byte 79 with valid CRC.
-- Needed: leave HAL low-power mode (`low_power_mode_stop`), AGC/squelch off,
-  stream mode 212 kHz, FIELD_SETTLE_MS 30.
-- IRQ pin never toggles; chip FIFO rx loses slots (dead time between bursts).
+FAP. The SDK exports everything used: ST25R3916 register/FIFO access, the
+NFC SPI handle, low-power mode, GPIO interrupt control, critical sections.
+No problem so far needed firmware internals. Firmware would only help for
+an emulation mode or integration into the NFC app.
 
-## Open: second read gets silence
+## Design (hardware path)
 
-Info stops after read 1 (`last.txt`: `reads 1 ... raw 000 edges 0`).
-The sim sends nothing. Hypothesis (from `armsrc/legicrfsim.c` rx_frame):
-after its reply the sim advances its keystream once per 99us window until
-our next pause. 3 advances are expected for our 220us gap. Our gap =
-220 + tx lateness (35us when stable, 70+ when the app is preempted)
-+ chip tx latency (unknown). If it exceeds ~297us the sim desyncs, decodes
-a bad cmd, and stays silent if bit 0 is 0 ("write header").
+- Tx: core builds the pause waveform (`legic_wave`, fc/64 ticks = 4.72us,
+  same as the sim), chip streams it from the FIFO (`stx_212`).
+- Rx: transparent mode, SCLK high, MISO sampled into 5us edge bins.
+  Core recovers the slot grid (`legic_bin_slots`): phase search, then
+  majority per slot. Phase cached per reply length, read replies start
+  from the type reply's phase.
+- Interrupts masked while the field is on. Dump reconnects every 32 bytes.
 
-Sweep of `RWD_TRIM_US` (gap shortened after a card reply) 0/40/80/120:
-no improvement (`reads` 1,0,0,0). So the gap theory is unproven.
+## Fixed (with evidence)
 
-Next steps:
-1. Check whether trim 0 reliably gives reads 1; inspect the sim side:
-   `hf legic list` after one Info, look at the 2nd reader frame (len, bits).
-   If the sim sees a 9-bit frame, compare it to the expected cmd.
-2. Verify the reader keystream after rx: core does `forward(1)` after a good
-   read, `forward(2)` before the next tx (mirrors Proxmark reader).
-3. Measure tx start vs frame end on a scope or Proxmark `hf sniff`.
-4. Reduce prep after rx: `leave_transparent` + CLEAR_FIFO + write_fifo happen
-   inside the 220us gap. Idea: skip STOP, preload FIFO before rx.
-5. Test against the real card once the sim works. Dumps are in
-   `/home/jpk/workspace/nfc/dumps/` (reference `hf-legic-7919687D-dump.bin`).
+- Chip left in HAL low-power mode (IRQ pin analog): every flag read 0.
+- tx returned before the frame ended; rx cut the end pause (sim saw 8 bits).
+- Gap after a card reply must be < ~297us or the sim's keystream advances
+  once more and it decodes a different command (trace: READ 6 seen as 1).
+  Causes: preemption (now masked), slow prep (now fc/64 ticks, LL pin modes).
+- MOSI in transparent mode: high = pause. Held low the whole rx window.
+- Diag receiver-variant sweep was broken (field-on reset the variant).
+  Its results (all similar) are not valid. Rerun.
+
+## Open: weak first '1' after silence
+
+`/ext/legic/bins.txt` (5us edge bins of the type reply) shows the
+demodulator start after a '0' varies from ~5us to ~60us, sometimes no
+signal for a whole slot. Gives partial slot counts (11-17 vs ~38).
+
+Next:
+1. Rerun Diag (filter / AM demod variants, now applied) and compare onsets.
+2. Try receiver gain (RX_CONF3/4), `lf_en`, and squelch/AGC in transparent mode.
+3. Check coupling: Flipper position on the PM3 antenna changes signal level.
+4. Then the real card.
 
 ## Run
 
 ```
-make -C tests                      # host tests incl. reference dump
-ufbt                               # build, dist/legic_prime.fap
-ufbt launch                        # close the app on the Flipper first
-hf legic sim -f /home/jpk/workspace/nfc/dumps/hf-legic-7919687D-dump.bin --256   # Proxmark
+make -C tests
+ufbt && ufbt launch                         # close the app on the Flipper first
+python3 tools/pm3_sim_repeat.py left 8      # Info x8 against the sim
+python3 tools/pm3_sim_repeat.py right 1 8 --trace   # Dump + sim trace
 ```
 
-On the Flipper: left=Info, center=Diag, right=Dump. Logs on SD:
-`/ext/legic/last.txt` (last info/dump), `/ext/legic/diag.txt` (Diag),
-`/ext/legic/<UID>.bin` (dump). See `tools/`.
+Run long tool commands in the background (`nohup ... &`): killing the
+pm3 client mid-sim leaves the Proxmark unresponsive until a new
+interactive client connects.
+
+Logs on the Flipper SD: `/ext/legic/last.txt` (status, reads, phase,
+decode/leave us, per-tx slack/prep), `diag.txt`, `bins.txt`, `<UID>.bin`.
 
 ## Lessons
 
-- Diag, edges per slot: `1` ~41-116, `0` 0-11.
-- Every other connect against the sim fails while it restarts its session.
-- Check claims against the source before asserting (two wrong guesses this
-  session: slot drift, and the `last_end` placement).
-- `legic_burst_slots` (core) is unused by the driver now. Remove if the
-  transparent rx stays.
+- Verify against the sim's source and trace before concluding. Wrong
+  calls this project: pause polarity from timestamps, tick conversion,
+  a `sed` that hit two places.
+- Every claim about timing needs a measurement (slack, prep, decode).

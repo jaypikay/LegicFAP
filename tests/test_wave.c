@@ -1,10 +1,12 @@
 #include "test_wave.h"
 #include "legic_wave.h"
 
+#include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 
-#define TICK_US       1.17994f
-#define WIDTH_TOL_US  1.2f
+#define TICK_US       4.71976f
+#define WIDTH_TOL_US  4.8f // one tick
 #define WAVE_BUF      512
 
 extern int fails;
@@ -87,28 +89,126 @@ static void test_long(void) {
 
     CHECK(n == 24);
     CHECK(absf(p[23].start_us - 2300) < WIDTH_TOL_US);
-    CHECK(legic_wave(bits, 23, w, 8) == 0);
+    CHECK(legic_wave(bits, 23, w, 4) == 0);
 }
 
-// Real capture, Proxmark sim answering IV 01 with type 1D, on-air bits 1 0 0 1 1 0.
-// The chip ended its first burst after 47us of silence, so slots 3-4 arrive later.
-static void test_bursts(void) {
-    static const uint8_t b1[] = {0xFF, 0x07}; // hardware Diag: r23 b16 FF 07
-    static const uint8_t b2[] = {0xFF, 0xFF, 0x0F}; // modelled: 20 ones from slot 3
+// Synthetic demodulator: edges per 5us bin for a reply with the given real
+// timing. A '1' ramps up over ramp_us, then gives full_rate edges per bin.
+static size_t synth(
+    uint8_t* bins,
+    size_t max,
+    uint64_t raw,
+    uint8_t slots,
+    float period_us,
+    float offset_us,
+    float ramp_us,
+    uint8_t noise) {
+    size_t n = LEGIC_BINS(slots);
+    const float full_rate = 4.2f; // ~0.85 edges/us measured
 
-    uint64_t raw = legic_burst_slots(b1, 16, 23 - 20, 6);
-    CHECK(raw == 0x01);
+    n = n > max ? max : n;
 
-    raw |= legic_burst_slots(b2, 20, 303 - 20, 6);
-    CHECK(raw == 0x19);
+    for(size_t i = 0; i < n; i++) {
+        float t = i * LEGIC_BIN_US - LEGIC_BIN_LEAD_US - offset_us + LEGIC_BIN_US / 2.0f;
+        int k = t < 0 ? -1 : (int)(t / period_us);
+        float in_slot = t - k * period_us;
+        float v = 0;
 
-    // A burst before the slot window or past the last slot is ignored.
-    CHECK(legic_burst_slots(b1, 16, -500, 6) == 0);
-    CHECK(legic_burst_slots(b1, 16, 600, 6) == 0);
+        if(k >= 0 && k < slots && (raw >> k & 1)) {
+            bool prev_one = k > 0 && (raw >> (k - 1) & 1);
+            v = prev_one || in_slot > ramp_us ? full_rate : full_rate * in_slot / ramp_us;
+        }
+
+        bins[i] = (uint8_t)(v + 0.5f) + (uint8_t)((i * 7) % (noise + 1));
+    }
+
+    return n;
+}
+
+// Running totals as the driver records them, then decode.
+static uint64_t decode(const uint8_t* bins, size_t n, uint8_t slots) {
+    uint16_t cum[512];
+
+    cum[0] = 0;
+
+    for(size_t i = 0; i < n; i++) {
+        cum[i + 1] = cum[i] + bins[i];
+    }
+
+    int8_t phase = LEGIC_PHASE_NONE;
+
+    return legic_bin_slots(cum, n, slots, &phase, NULL);
+}
+
+// The phase found on one reply narrows the search on the next.
+static void test_phase_hint(void) {
+    uint8_t bins[400];
+    uint16_t cum[512];
+    int8_t phase = LEGIC_PHASE_NONE;
+
+    for(int r = 0; r < 2; r++) {
+        size_t n = synth(bins, sizeof(bins), 0x5DF, 12, 99.1f, -10.0f, 50, 1);
+        cum[0] = 0;
+
+        for(size_t i = 0; i < n; i++) {
+            cum[i + 1] = cum[i] + bins[i];
+        }
+
+        CHECK(legic_bin_slots(cum, n, 12, &phase, NULL) == 0x5DF);
+        CHECK(phase != LEGIC_PHASE_NONE);
+    }
+
+    // Silence leaves the phase as it was.
+    int8_t before = phase;
+    memset(cum, 0, sizeof(cum));
+    CHECK(legic_bin_slots(cum, LEGIC_BINS(12), 12, &phase, NULL) == 0);
+    CHECK(phase == before);
+}
+
+// Every 6-bit and a spread of 12-bit replies decode under sim and card timing.
+static void test_bin_slots(void) {
+    static const float periods[] = {99.1f, 100.0f};
+    static const float offsets[] = {-20.0f, -12.0f, 0.0f, 8.0f, 18.0f};
+    uint8_t bins[400];
+
+    for(size_t p = 0; p < 2; p++) {
+        for(size_t o = 0; o < 5; o++) {
+            for(uint32_t raw = 1; raw < 64; raw++) {
+                size_t n = synth(bins, sizeof(bins), raw, 6, periods[p], offsets[o], 40, 0);
+                CHECK(decode(bins, n, 6) == raw);
+            }
+
+            for(uint32_t raw = 1; raw < 4096; raw += 37) {
+                size_t n = synth(bins, sizeof(bins), raw, 12, periods[p], offsets[o], 40, 1);
+                CHECK(decode(bins, n, 12) == raw);
+            }
+        }
+    }
+
+    // Hardware-like: 50us ramp, reply up to 20us off nominal. A fixed window
+    // lands on the ramp or in the next slot here.
+    static const float far[] = {-20.0f, 20.0f};
+
+    for(size_t p = 0; p < 2; p++) {
+        for(size_t o = 0; o < 2; o++) {
+            for(uint32_t raw = 1; raw < 4096; raw += 37) {
+                size_t n = synth(bins, sizeof(bins), raw, 12, periods[p], far[o], 50, 1);
+                CHECK(decode(bins, n, 12) == raw);
+            }
+        }
+    }
+
+    // Silence and pure noise decode as 0.
+    memset(bins, 0, sizeof(bins));
+    CHECK(decode(bins, LEGIC_BINS(12), 12) == 0);
+
+    size_t n = synth(bins, sizeof(bins), 0, 12, 100.0f, 0.0f, 40, 1);
+    CHECK(decode(bins, n, 12) == 0);
 }
 
 void test_wave(void) {
-    test_bursts();
+    test_bin_slots();
+    test_phase_hint();
     test_iv();
     test_long();
 }
