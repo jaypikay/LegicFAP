@@ -70,6 +70,8 @@ size_t legic_wave(uint32_t bits, uint8_t len, uint8_t* out, size_t out_size) {
 #define X10_PER_BIN     (LEGIC_BIN_US * 10)
 // A grid is clean if every slot is below level/4 or above 3*level/4.
 #define CLEAN_DIV       4
+// A slot is '1' from level/ONE_DIV up.
+#define ONE_DIV         4
 
 // The lead and tail keep every window inside the capture, so grid() needs no
 // clipping. The last window ends WIN_TAIL_US before its slot does.
@@ -201,8 +203,10 @@ __attribute__((optimize("O2"))) uint64_t legic_bin_slots(
     if(level >= MIN_ONE_EDGES) {
         *phase = (int8_t)best;
 
+        // '0' slots read ~0-3 edges, a settled '1' 38-55, but the first '1' after
+        // silence only ~24 (ramp-up): split at a quarter, not half, of the level.
         for(uint8_t k = 0; k < slots; k++) {
-            raw |= (uint64_t)(2 * edges[k] >= level) << k;
+            raw |= (uint64_t)(ONE_DIV * edges[k] >= level) << k;
         }
     }
 

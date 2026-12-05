@@ -198,6 +198,31 @@ static void test_bin_slots(void) {
         }
     }
 
+    // Real card capture shape: first '1' after silence at 24 of 55 edges.
+    // Hardware Dump failed here with a half-level threshold.
+    {
+        uint16_t cum[512];
+        int8_t phase = 0;
+        static const uint8_t slot_edges[12] = {24, 0, 53, 0, 0, 49, 54, 53, 0, 0, 0, 55};
+        size_t n = LEGIC_BINS(12);
+        memset(bins, 0, sizeof(bins));
+
+        // Spread each slot's edges over the bins of its window at phase 0.
+        for(uint8_t k = 0; k < 12; k++) {
+            size_t from = (LEGIC_BIN_LEAD_US + k * 99 + 55) / LEGIC_BIN_US;
+            for(uint8_t e = 0; e < slot_edges[k]; e++) {
+                bins[from + e % 8]++;
+            }
+        }
+
+        cum[0] = 0;
+        for(size_t i = 0; i < n; i++) {
+            cum[i + 1] = cum[i] + bins[i];
+        }
+
+        CHECK(legic_bin_slots(cum, n, 12, &phase, NULL) == 0x8E5);
+    }
+
     // Silence and pure noise decode as 0.
     memset(bins, 0, sizeof(bins));
     CHECK(decode(bins, LEGIC_BINS(12), 12) == 0);
