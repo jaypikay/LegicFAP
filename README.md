@@ -42,9 +42,21 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 
 ## Use
 
-Place card, press **Info** (left) or **Dump** (right). Dumps go to `/ext/legic/<UID>.bin`.
+```
+LEGIC Prime
+> Read Card Info    type, size, UID, checksum
+  Dump Card         reads all bytes, saves /ext/legic/<UID>.bin, shows hex
+  Saved Cards       lists saved dumps, opens one as hex
+  Diagnostics       receiver test, see below
+```
 
-**Diag** (center): handshakes for IV 1 to 8, shown full-screen (Back returns) and saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`). Each line: `<iv> e<expected air bits> r<decoded>`, then the demodulator edge count per slot (slots 0-5). Run it against `hf legic sim ... --256`. `e` and `r` should match.
+Results are scrollable (Up/Down). Back returns to the previous screen.
+Hold the card flat on the back of the Flipper.
+
+**Diagnostics**: for each receiver variant (`St25RxVar` in `hw/legic_st25.h`),
+three handshakes. Line: `<variant> <ok>/<runs>` and, per run, when the
+subcarrier first shows in slots 0 and 3 (us after the slot start, `-` = never).
+Saved to `/ext/legic/diag.txt` (`ufbt cli`, then `storage read /ext/legic/diag.txt`).
 
 ## Test
 
