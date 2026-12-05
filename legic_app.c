@@ -8,6 +8,7 @@
 #include <gui/modules/text_box.h>
 #include <gui/view.h>
 #include <input/input.h>
+#include <furi_hal.h>
 
 /*
  *  Menu ----select----> Loading --(done)--> Text (scrollable result)
@@ -24,10 +25,9 @@
 
 #define SAVED_MAX       64
 #define HEX_PER_LINE    8
+#define EVENT_ACT_VIEW  10
+#define EVENT_ACT_SIM   11
 #define EVENT_SAVED_0   100 // custom event for saved card i is EVENT_SAVED_0 + i
-#define EVENT_ACT_VIEW  200
-#define EVENT_ACT_SIM   201
-#define EVENT_SIM_GO    202 // sim view shown, now actually run the simulation
 
 typedef enum {
     AppViewMenu,
@@ -65,6 +65,7 @@ typedef struct {
     size_t n_names;
     size_t selected; // index into names, for the action menu and simulate
     volatile bool sim_stop;
+    FuriThread* sim_thread;
     AppView current;
     AppView back_to;
 } App;
@@ -183,18 +184,33 @@ static bool sim_tick(void* ctx) {
     return !app->sim_stop;
 }
 
-static void run_simulate(App* app) {
+// Runs on its own thread so the view dispatcher stays responsive to Back.
+static int32_t sim_thread_cb(void* ctx) {
+    App* app = ctx;
     LegicCard card = {0};
 
-    if(!svc_load(app->names[app->selected], &card, app->buf)) {
-        furi_string_set(app->text, "Cannot read this file.");
-        show_text(app, AppViewAction, TextBoxFontText);
+    if(svc_load(app->names[app->selected], &card, app->buf)) {
+        svc_simulate(app->svc, &card, app->buf, sim_tick, app);
+    }
+
+    return 0;
+}
+
+// Starts the sim thread and shows the sim view.
+static void start_simulate(App* app) {
+    app->sim_stop = false;
+    furi_thread_start(app->sim_thread);
+    show(app, AppViewSim);
+}
+
+// Stops and joins the sim thread if it is running. Safe to call otherwise.
+static void stop_simulate(App* app) {
+    if(furi_thread_get_state(app->sim_thread) == FuriThreadStateStopped) {
         return;
     }
 
-    app->sim_stop = false;
-    svc_simulate(app->svc, &card, app->buf, sim_tick, app);
-    show(app, AppViewAction);
+    app->sim_stop = true;
+    furi_thread_join(app->sim_thread);
 }
 
 static void saved_cb(void* ctx, uint32_t index) {
@@ -281,11 +297,7 @@ static bool custom_cb(void* ctx, uint32_t event) {
         run_view_saved(app);
         return true;
     case EVENT_ACT_SIM:
-        show(app, AppViewSim);
-        view_dispatcher_send_custom_event(app->vd, EVENT_SIM_GO);
-        return true;
-    case EVENT_SIM_GO:
-        run_simulate(app);
+        start_simulate(app);
         return true;
     default:
         return false;
@@ -299,8 +311,10 @@ static bool back_cb(void* ctx) {
     case AppViewMenu:
         return false;
     case AppViewLoading:
+        return true;
     case AppViewSim:
-        // Sim: the stop flag is set by the sim view's input callback, not here.
+        stop_simulate(app);
+        show(app, AppViewAction);
         return true;
     case AppViewText:
         show(app, app->back_to);
@@ -318,17 +332,16 @@ static void sim_draw_cb(Canvas* canvas, void* model) {
     UNUSED(model);
     canvas_clear(canvas);
     canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignCenter, "Simulating...");
-    canvas_draw_str_aligned(canvas, 64, 40, AlignCenter, AlignCenter, "Hold back to stop");
+    canvas_draw_str_aligned(canvas, 64, 40, AlignCenter, AlignCenter, "Press back to stop");
 }
 
+// Back is handled by back_cb (it stops and joins the sim thread); this view
+// has no other input to handle.
 static bool sim_input_cb(InputEvent* event, void* ctx) {
-    App* app = ctx;
+    UNUSED(event);
+    UNUSED(ctx);
 
-    if(event->key == InputKeyBack) {
-        app->sim_stop = true;
-    }
-
-    return true; // consumed: the dispatcher's own Back handling must not run mid-sim
+    return false;
 }
 
 static App* app_alloc(void) {
@@ -370,10 +383,17 @@ static App* app_alloc(void) {
     view_set_input_callback(app->sim_view, sim_input_cb);
     view_dispatcher_add_view(app->vd, AppViewSim, app->sim_view);
 
+    app->sim_thread = furi_thread_alloc_ex("LegicSim", 2048, sim_thread_cb, app);
+
     return app;
 }
 
 static void app_free(App* app) {
+    // Defensive: Back is the only path to AppViewSim and it stops the thread,
+    // but exiting the app another way must not leave it running.
+    stop_simulate(app);
+    furi_thread_free(app->sim_thread);
+
     view_dispatcher_remove_view(app->vd, AppViewMenu);
     view_dispatcher_remove_view(app->vd, AppViewLoading);
     view_dispatcher_remove_view(app->vd, AppViewText);

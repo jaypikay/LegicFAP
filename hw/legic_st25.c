@@ -487,6 +487,11 @@ static bool tag_rx(void* ctx, uint32_t timeout_us, uint32_t* raw, uint8_t* len, 
             return false;
         }
 
+        // Yield before each polling slice. This thread runs boosted; spinning
+        // here with no yield starved the rest of the system (USB CDC, input)
+        // solid, including the join that was supposed to stop it.
+        furi_thread_yield();
+
         __FuriCriticalInfo crit = __furi_critical_enter();
         uint32_t slice_end = now_us(dev) + 2000;
 
@@ -499,22 +504,30 @@ static bool tag_rx(void* ctx, uint32_t timeout_us, uint32_t* raw, uint8_t* len, 
             continue;
         }
 
-        uint32_t first = DWT->CYCCNT;
-        uint32_t prev = first;
+        uint32_t prev = DWT->CYCCNT;
         uint32_t bits = 0;
         uint8_t n = 0;
+        bool timed_out = false;
 
         for(;;) {
-            while(!miso()) {
+            // Every wait is bounded by LEGIC_TAG_END_US: a reader that stops
+            // mid-frame (moved away, aborted) must not hang this critical
+            // section, which would mask interrupts forever.
+            uint32_t limit = prev + LEGIC_TAG_END_US * dev->cyc_per_us;
+
+            while(!miso() && (int32_t)(limit - DWT->CYCCNT) > 0) {
             }
 
-            // Next pause within the end-of-frame time, else the frame is over.
-            uint32_t limit = prev + LEGIC_TAG_END_US * dev->cyc_per_us;
+            if(!miso()) {
+                timed_out = true;
+                break;
+            }
 
             while(miso() && (int32_t)(limit - DWT->CYCCNT) > 0) {
             }
 
             if(miso()) {
+                // No pause within LEGIC_TAG_END_US: end of frame, not a timeout.
                 break;
             }
 
@@ -532,11 +545,16 @@ static bool tag_rx(void* ctx, uint32_t timeout_us, uint32_t* raw, uint8_t* len, 
         uint32_t synced = now_us(dev);
         uint32_t ago = cyc_us(dev, DWT->CYCCNT - prev);
 
+        __furi_critical_exit(crit);
+
+        if(timed_out || n == 0) {
+            continue;
+        }
+
         *raw = bits;
         *len = n > TAG_FRAME_MAX ? TAG_FRAME_MAX : n;
         *end_us = synced - ago + TAG_PAUSE_NOM_US;
 
-        __furi_critical_exit(crit);
         return true;
     }
 }
