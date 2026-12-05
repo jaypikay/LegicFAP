@@ -1,6 +1,6 @@
 # LEGIC Prime for Flipper Zero
 
-Reader app for Momentum firmware. Info and dump. **Experimental: RF driver untested on hardware.**
+Reader app for Momentum firmware. Info and dump. **Experimental:** tested on one MIM256 card (Info and Dump match the Proxmark); write untested.
 
 Protocol derived from [Proxmark3](https://github.com/RfidResearchGroup/proxmark3) (GPLv3).
 

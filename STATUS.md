@@ -1,8 +1,10 @@
 # Status
 
-Build and host tests pass. Against the Proxmark sim: handshake reliable,
-Info 2/8, one full Dump byte-identical to the Proxmark reference
-(`hf-legic-7919687D-dump.bin`). Not yet tried on the real card.
+Works on the real card (MIM256, UID 7919687D): Info 8/8, Dump 6/6, and the
+dump is byte-identical to the Proxmark dump of the same card. Build and host
+tests pass.
+
+Not done: write, MIM22/MIM1024 cards on hardware, other cards, UI polish.
 
 ## FAP or firmware?
 
@@ -32,17 +34,24 @@ an emulation mode or integration into the NFC app.
 - Diag receiver-variant sweep was broken (field-on reset the variant).
   Its results (all similar) are not valid. Rerun.
 
-## Open: weak first '1' after silence
+## Real card fixes (with evidence)
 
-`/ext/legic/bins.txt` (5us edge bins of the type reply) shows the
-demodulator start after a '0' varies from ~5us to ~60us, sometimes no
-signal for a whole slot. Gives partial slot counts (11-17 vs ~38).
+- Second read returned a clean but wrong reply (DE7). Brute force
+  (`tools/keystream_offset.c`): the card's keystream was one step ahead,
+  i.e. our command came too late. Cause: the decoder's full-capture level
+  scan (~80us on 12 slots, measured with interrupts masked). Known phase now
+  takes the level from its own grid: read decode 35us, 88-116us slack.
+- First '1' after silence reads ~24 of 55 edges (ramp-up); '0' reads 0-3.
+  Slots split at a quarter of the level, not half.
+- Rare bad replies (1 per few hundred reads): Dump retries a 32-byte chunk
+  up to 3 times.
 
-Next:
-1. Rerun Diag (filter / AM demod variants, now applied) and compare onsets.
-2. Try receiver gain (RX_CONF3/4), `lf_en`, and squelch/AGC in transparent mode.
-3. Check coupling: Flipper position on the PM3 antenna changes signal level.
-4. Then the real card.
+## Open
+
+- Weak first '1' is still the main error source; more margin may need
+  receiver tuning (Diag sweeps filter / AM demod variants, now applied).
+- Write (`legic_write`) is untested on hardware.
+- Info against the Proxmark sim was 2/8 before the decoder speedup; rerun.
 
 ## Run
 
@@ -50,6 +59,8 @@ Next:
 make -C tests
 ufbt && ufbt launch                         # close the app on the Flipper first
 python3 tools/pm3_sim_repeat.py left 8      # Info x8 against the sim
+tools/info_n.sh 8                           # Info x8, real card on the Flipper
+tools/info_n.sh 3 right 9                   # Dump x3, real card
 python3 tools/pm3_sim_repeat.py right 1 8 --trace   # Dump + sim trace
 ```
 
