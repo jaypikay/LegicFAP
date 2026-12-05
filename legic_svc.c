@@ -87,15 +87,15 @@ static void log_last(LegicSvc* svc, const char* op, LegicStatus st, const LegicC
 }
 
 // Frames are timed to ~20us: keep the RTOS from preempting an exchange.
-// Read/dump run on the app thread in short, bounded bursts; simulate runs on
-// its own thread indefinitely and must stay stoppable, so it boosts one level
-// less (High, not Highest) and the driver yields between polls (see tag_rx).
+// Only read/dump use this: they run on the app thread in short, bounded
+// bursts. Simulate must NOT boost its thread's priority above Normal: timing
+// inside a frame is already covered by masking interrupts (see tag_rx/tag_tx
+// in the driver), and boosting a thread that polls indefinitely starves
+// equal-or-lower-priority threads, including the one trying to stop it via
+// Back. Confirmed on hardware: boosting simulate's thread hung the device
+// even after bounding every wait and adding a yield.
 static void boost(void) {
     furi_thread_set_current_priority(FuriThreadPriorityHighest);
-}
-
-static void boost_sim(void) {
-    furi_thread_set_current_priority(FuriThreadPriorityHigh);
 }
 
 static void unboost(void) {
@@ -307,7 +307,6 @@ void svc_simulate(
     LegicTag tag = {0};
 
     legic_tag_init(&tag, mem, card->size);
-    boost_sim();
 
     const LegicTagHw* hw = st25_listen_start(svc->dev);
 
@@ -316,7 +315,6 @@ void svc_simulate(
     }
 
     st25_listen_stop(svc->dev);
-    unboost();
 }
 
 void svc_simulate_stop(LegicSvc* svc) {

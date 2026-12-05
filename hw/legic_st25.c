@@ -487,9 +487,9 @@ static bool tag_rx(void* ctx, uint32_t timeout_us, uint32_t* raw, uint8_t* len, 
             return false;
         }
 
-        // Yield before each polling slice. This thread runs boosted; spinning
-        // here with no yield starved the rest of the system (USB CDC, input)
-        // solid, including the join that was supposed to stop it.
+        // Yield between polling slices. Not load-bearing for correctness: the
+        // sim thread runs at normal priority (see boost()'s comment), so this
+        // only improves fairness against other normal-priority threads.
         furi_thread_yield();
 
         __FuriCriticalInfo crit = __furi_critical_enter();
