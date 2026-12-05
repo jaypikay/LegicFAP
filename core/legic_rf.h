@@ -11,6 +11,7 @@
 #define LEGIC_DEFAULT_IV    0x01
 #define LEGIC_UID_END       4
 #define LEGIC_WRITE_MIN_IDX 5
+#define LEGIC_DUMP_CHUNK    32
 
 typedef enum {
     LegicOk,
@@ -53,7 +54,8 @@ LegicStatus legic_write(LegicRf* rf, const LegicCard* card, uint16_t idx, uint8_
 // Connect, read UID, verify MCC, disconnect.
 LegicStatus legic_info(LegicRf* rf, LegicCard* card);
 
-// Connect, read [0, len) clipped to card size, disconnect.
+// Reads [0, len) clipped to card size, reconnecting every LEGIC_DUMP_CHUNK bytes
+// so each field-on session stays short.
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len);
 
 // Raw bits a card of `type` puts on air in its type reply for this IV.

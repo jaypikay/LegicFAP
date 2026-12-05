@@ -109,7 +109,7 @@ static void check_at(MockCard* m, uint32_t actual, uint32_t expect) {
     }
 }
 
-static void tx(void* c, uint32_t bits, uint8_t len, uint32_t start) {
+static uint32_t tx(void* c, uint32_t bits, uint8_t len, uint32_t start) {
     MockCard* m = c;
 
     // Reader must wait RWD_WAIT after the tag frame (not checked after power-up).
@@ -117,14 +117,16 @@ static void tx(void* c, uint32_t bits, uint8_t len, uint32_t start) {
         check_at(m, start, m->rx_end + RWD_WAIT_US);
     }
 
-    wait_until(m, start);
-    m->tx_end = start + legic_tx_us(bits, len);
+    wait_until(m, start + m->tx_delay_us);
+    m->tx_end = start + m->tx_delay_us + legic_tx_us(bits, len);
     m->clock = m->tx_end;
     m->rx_done = false;
 
     if(m->present) {
         on_frame(m, bits, len);
     }
+
+    return m->tx_end;
 }
 
 static uint64_t rx(void* c, uint8_t slots, uint32_t start) {

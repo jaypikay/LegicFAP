@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+
 #define RWD_WAIT_US     220 // tag frame end -> reader frame start
 // The sim advances its keystream once per 99us window while waiting, so the gap
 // after a card reply must land in one window. Driver latency eats into it: trim.
@@ -41,8 +45,8 @@ static void tx_frame(LegicRf* rf, uint32_t frame, uint8_t len) {
 
     uint32_t gap = rf->after_tag ? RWD_WAIT_US - RWD_TRIM_US : RWD_WAIT_US;
     uint32_t start = rf->last_end + gap;
-    rf->hw->tx(rf->hw->ctx, raw, len, start);
-    rf->last_end = start + legic_tx_us(raw, len);
+    // The driver may start late: time the reply from the real end of the frame.
+    rf->last_end = rf->hw->tx(rf->hw->ctx, raw, len, start);
     rf->after_tag = false;
 }
 
@@ -236,20 +240,29 @@ LegicStatus legic_info(LegicRf* rf, LegicCard* card) {
 
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len) {
     rf->reads_ok = 0;
-    LegicStatus st = legic_connect(rf, iv, card);
 
-    if(st == LegicOk && len > card->size) {
-        len = card->size;
+    for(uint16_t from = 0; from < len; from += LEGIC_DUMP_CHUNK) {
+        LegicStatus st = legic_connect(rf, iv, card);
+
+        if(st == LegicOk && len > card->size) {
+            len = card->size;
+        }
+
+        uint16_t to = MIN(len, from + LEGIC_DUMP_CHUNK);
+
+        for(uint16_t i = from; st == LegicOk && i < to; i++) {
+            st = legic_read(rf, card, i, &buf[i]);
+            rf->reads_ok += st == LegicOk;
+        }
+
+        legic_disconnect(rf);
+
+        if(st != LegicOk) {
+            return st;
+        }
     }
 
-    for(uint16_t i = 0; st == LegicOk && i < len; i++) {
-        st = legic_read(rf, card, i, &buf[i]);
-        rf->reads_ok += st == LegicOk;
-    }
-
-    legic_disconnect(rf);
-
-    return st;
+    return LegicOk;
 }
 
 uint8_t legic_type_air(uint8_t iv, uint8_t type) {

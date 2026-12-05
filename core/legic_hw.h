@@ -19,8 +19,9 @@ typedef struct {
     uint32_t (*now_us)(void* ctx);
     void (*wait_until)(void* ctx, uint32_t t_us);
     void (*field)(void* ctx, LegicField state);
-    // Sends raw reader bits (keystream applied, LSB first) starting at start_us.
-    void (*tx)(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us);
+    // Sends raw reader bits (keystream applied, LSB first), not before start_us.
+    // Returns when the frame is fully on air, with the actual end time.
+    uint32_t (*tx)(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us);
     // Samples `slots` 100us tag slots, first at start_us. Raw bits, LSB first.
     uint64_t (*rx)(void* ctx, uint8_t slots, uint32_t start_us);
 } LegicHw;

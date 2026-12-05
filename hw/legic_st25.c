@@ -11,13 +11,16 @@
 #define FIELD_SETTLE_MS 30 // the first ~25ms after wake receive nothing (Diag)
 #define TAG_BIT_US      100
 #define WAVE_BYTES      320 // 2.3ms / 1.18us / 8, longest write frame
+// Chip delay from the end of the transmit command to the first tick on air. Unmeasured.
+#define TX_START_US     2
 
-// Sample the middle of each slot: the card switches at the edges.
-#define SLOT_GUARD_US   10
-// Settled (30 ms after field on), a '1' slot gives 41-116 edges and a '0' slot
-// 0-11 (residual noise). Verified on read replies: raw 5DF = UID byte 79.
-// Before it settled, a weak '1' gave only 7, so do not shorten FIELD_SETTLE_MS.
-#define SLOT_MIN_EDGES  24
+// Sample late in each slot: the demodulator needs ~50us to ramp up after the
+// subcarrier starts (first '1' after a '0' read 15-25 edges over 10-90us), and
+// a '0' after a '1' shows a short tail at its start.
+#define SLOT_FROM_US    50
+#define SLOT_TO_US      95
+// Over 45us a settled '1' gives ~35-40 edges, a '0' about 0.
+#define SLOT_MIN_EDGES  12
 
 // No-response timer counts in 64/fc = 4.72us steps.
 #define TIMER_STEP_NS   4720
@@ -30,6 +33,7 @@ struct LegicSt25 {
     uint32_t cyc_rem;
     uint32_t us;
     St25Dbg dbg;
+    __FuriCriticalInfo crit;
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -90,12 +94,16 @@ static void config_stream(void) {
         ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
 }
 
+// Interrupts are off while the field is on: one late frame (USB, SysTick)
+// shifts the card's keystream and ends the session. Hardware: a 340us gap
+// after a reply desynced the sim; it needs < ~297us. Keep field-on short.
 static void field(void* ctx, LegicField state) {
-    UNUSED(ctx);
+    LegicSt25* dev = ctx;
 
     // Same bracket as Momentum's NFC worker: the HAL parks the chip in low-power
     // mode between users, with the oscillator off and the IRQ pin set to analog.
     if(state == LegicFieldOff) {
+        __furi_critical_exit(dev->crit);
         furi_hal_nfc_reset_mode();
         furi_hal_nfc_low_power_mode_start();
         furi_hal_nfc_release();
@@ -114,10 +122,14 @@ static void field(void* ctx, LegicField state) {
     st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
 
     furi_delay_ms(FIELD_SETTLE_MS);
+    dev->crit = __furi_critical_enter();
 }
 
 // FIFO is loaded early, the transmit command is the only SPI traffic at start_us.
-static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
+// Waits for the real end of the frame: rx must not switch modes while the chip
+// still sends the final pause, or the card misses the end of the frame.
+static uint32_t tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
+    LegicSt25* dev = ctx;
     uint8_t wave[WAVE_BYTES];
     size_t ticks = legic_wave(bits, len, wave, sizeof(wave));
     furi_check(ticks > 0);
@@ -126,13 +138,15 @@ static void tx(void* ctx, uint32_t bits, uint8_t len, uint32_t start_us) {
     st25r3916_write_fifo(spi(), wave, ticks);
 
     wait_until(ctx, start_us);
-
-    LegicSt25* dev = ctx;
-    int32_t late = (int32_t)(now_us(ctx) - start_us);
-    dev->dbg.tx_late_us = MAX(dev->dbg.tx_late_us, late);
-
     st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSMIT_WITHOUT_CRC);
-    wait_until(ctx, start_us + legic_tx_us(bits, len));
+
+    uint32_t sent = now_us(ctx);
+    dev->dbg.tx_late_us = MAX(dev->dbg.tx_late_us, (int32_t)(sent - start_us));
+
+    uint32_t end = sent + TX_START_US + legic_tx_us(bits, len);
+    wait_until(ctx, end);
+
+    return end;
 }
 
 static bool pin_high(const GpioPin* pin) {
@@ -157,13 +171,13 @@ static void leave_transparent(void) {
     furi_hal_gpio_enable_int_callback(&gpio_nfc_irq_rfid_pull);
 }
 
-// Counts demodulator edges on MISO over the middle of one slot. 1 = subcarrier.
+// Counts demodulator edges on MISO late in one slot. 1 = subcarrier.
 // The IRQ pin never toggled in Diag, so it is not sampled. Edge counts of the
 // first slots are kept for Diag.
 static bool sample_slot(LegicSt25* dev, uint8_t slot, uint32_t slot_start_us) {
-    wait_until(dev, slot_start_us + SLOT_GUARD_US);
+    wait_until(dev, slot_start_us + SLOT_FROM_US);
 
-    uint32_t end = DWT->CYCCNT + (TAG_BIT_US - 2 * SLOT_GUARD_US) * dev->cyc_per_us;
+    uint32_t end = DWT->CYCCNT + (SLOT_TO_US - SLOT_FROM_US) * dev->cyc_per_us;
     bool last = pin_high(&gpio_spi_r_miso);
     uint16_t edges = 0;
 
