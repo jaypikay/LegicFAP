@@ -1,6 +1,12 @@
 # LEGIC Prime for Flipper Zero
 
-Reader app for Momentum firmware. Info and dump. **Experimental:** tested on one MIM256 card (Info and Dump match the Proxmark); write untested.
+Reads, dumps and **simulates** LEGIC Prime cards on Momentum firmware.
+**Experimental:**
+- Reading: tested on two MIM256 cards, dumps byte-identical to their
+  Proxmark dumps. Write untested.
+- Simulation: the Proxmark correctly reads a simulated card, but stopping
+  a simulation has hung the device during development (see `STATUS.md`
+  before relying on it).
 
 Protocol derived from [Proxmark3](https://github.com/RfidResearchGroup/proxmark3) (GPLv3).
 
@@ -8,10 +14,11 @@ Protocol derived from [Proxmark3](https://github.com/RfidResearchGroup/proxmark3
 
 ```
 legic_app.c   UI
-legic_svc.c   reader service (SD storage)
-core/         protocol: PRNG, CRC, handshake, read/write
-hw/           ST25R3916 driver
-tests/        host tests with mock card
+legic_svc.c   service: reader ops, simulation, SD storage
+core/         protocol: PRNG, CRC, reader (legic_rf) and tag (legic_tag)
+              state machines, tag hardware interface (legic_tag_hw)
+hw/           ST25R3916 driver: reader and listener (simulation) modes
+tests/        host tests with mock card and tag
 ```
 
 ## Build
@@ -46,12 +53,19 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 LEGIC Prime
 > Read Card Info    type, size, UID, checksum
   Dump Card         reads all bytes, saves /ext/legic/<UID>.bin, shows hex
-  Saved Cards       lists saved dumps, opens one as hex
+  Saved Cards       lists saved dumps, opens one: View (hex dump and info)
+                    or Simulate
   Diagnostics       receiver test, see below
 ```
 
 Results are scrollable (Up/Down). Back returns to the previous screen.
 Hold the card flat on the back of the Flipper.
+
+**Saved Cards > Simulate**: the Flipper answers a reader as the saved card
+would (tested against a Proxmark running `hf legic info`/`hf legic dump`).
+Shows a "Simulating..." screen; press Back to stop. **Before relying on
+this**, read the simulation section of `STATUS.md`: stopping a simulation
+has hung the device during development.
 
 **Diagnostics**: for each receiver variant (`St25RxVar` in `hw/legic_st25.h`),
 three handshakes. Line: `<variant> <ok>/<runs>` and, per run, when the
@@ -79,3 +93,13 @@ hf legic list
 ```
 
 A Flipper dump (`/ext/legic/7919687D.bin`) must equal the reference: `cmp 7919687D.bin hf-legic-7919687D-dump.bin`.
+
+Flipper as card (Saved Cards > Simulate a saved dump), Proxmark as reader:
+
+```
+hf legic info
+hf legic dump -f /tmp/sim
+```
+
+`sim.bin` must equal the reference dump of the same card. See `STATUS.md`
+for the simulation stop/hang issue before testing Simulate unattended.
