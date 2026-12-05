@@ -35,5 +35,18 @@ bool svc_mcc_ok(const uint8_t* mem);
 // "MIM22", "MIM256", "MIM1024", or "unknown".
 const char* svc_type_name(uint8_t type);
 
+// Records the reader's demodulated signal for `ms` ms into out (text, for the SD card).
+// Simulates `card` (mem: card.size bytes) until stopped or on_tick returns
+// false. on_tick(ctx) is polled roughly every 20ms, e.g. to check for input.
+void svc_simulate(
+    LegicSvc* svc,
+    const LegicCard* card,
+    const uint8_t* mem,
+    bool (*on_tick)(void* ctx),
+    void* ctx);
+
+// Stops a svc_simulate() running on another thread.
+void svc_simulate_stop(LegicSvc* svc);
+
 // One handshake. Report in out and in /ext/legic/diag.txt.
 void svc_diag(LegicSvc* svc, FuriString* out);

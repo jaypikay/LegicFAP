@@ -2,6 +2,7 @@
 #include "hw/legic_st25.h"
 #include "core/legic_wave.h"
 #include "core/legic_crc.h"
+#include "core/legic_tag.h"
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -86,6 +87,13 @@ static void log_last(LegicSvc* svc, const char* op, LegicStatus st, const LegicC
 }
 
 // Frames are timed to ~20us: keep the RTOS from preempting an exchange.
+// Only read/dump use this: they run on the app thread in short, bounded
+// bursts. Simulate must NOT boost its thread's priority above Normal: timing
+// inside a frame is already covered by masking interrupts (see tag_rx/tag_tx
+// in the driver), and boosting a thread that polls indefinitely starves
+// equal-or-lower-priority threads, including the one trying to stop it via
+// Back. Confirmed on hardware: boosting simulate's thread hung the device
+// even after bounding every wait and adding a yield.
 static void boost(void) {
     furi_thread_set_current_priority(FuriThreadPriorityHighest);
 }
@@ -284,4 +292,31 @@ bool svc_mcc_ok(const uint8_t* mem) {
 
 const char* svc_type_name(uint8_t type) {
     return legic_type_name(type);
+}
+
+#define SIM_IDLE_US 20000
+
+// Simulates `card` (mem: card.size bytes) until stopped or on_tick returns
+// false. on_tick(ctx) is polled roughly every 20ms, e.g. to check for input.
+void svc_simulate(
+    LegicSvc* svc,
+    const LegicCard* card,
+    const uint8_t* mem,
+    bool (*on_tick)(void* ctx),
+    void* ctx) {
+    LegicTag tag = {0};
+
+    legic_tag_init(&tag, mem, card->size);
+
+    const LegicTagHw* hw = st25_listen_start(svc->dev);
+
+    while(on_tick(ctx)) {
+        legic_tag_step(&tag, hw, SIM_IDLE_US);
+    }
+
+    st25_listen_stop(svc->dev);
+}
+
+void svc_simulate_stop(LegicSvc* svc) {
+    st25_listen_abort(svc->dev);
 }

@@ -15,6 +15,7 @@ App(
         "core/legic_prng.c",
         "core/legic_crc.c",
         "core/legic_wave.c",
+        "core/legic_tag.c",
         "hw/legic_st25.c",
     ],
 )
