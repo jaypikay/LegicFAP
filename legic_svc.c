@@ -1,13 +1,13 @@
 #include "legic_svc.h"
 #include "hw/legic_st25.h"
 #include "core/legic_wave.h"
+#include "core/legic_crc.h"
 
 #include <furi.h>
 #include <furi_hal.h>
 #include <storage/storage.h>
 
 #define DUMP_DIR "/ext/legic"
-#define PATH_MAX_LEN 64
 #define DIAG_PATH DUMP_DIR "/diag.txt"
 #define LAST_PATH DUMP_DIR "/last.txt"
 #define BINS_PATH DUMP_DIR "/bins.txt"
@@ -103,42 +103,43 @@ LegicStatus svc_info(LegicSvc* svc, LegicCard* card) {
     return st;
 }
 
-static void save_dump(const LegicCard* card, const uint8_t* buf) {
+// Writes the dump to DUMP_DIR/<UID>.bin. path gets the file, empty on failure.
+static void save_dump(const LegicCard* card, const uint8_t* buf, FuriString* path) {
     Storage* st = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(st);
-    char path[PATH_MAX_LEN];
 
     storage_simply_mkdir(st, DUMP_DIR);
-    snprintf(
+    furi_string_printf(
         path,
-        sizeof(path),
         DUMP_DIR "/%02X%02X%02X%02X.bin",
         card->uid[0],
         card->uid[1],
         card->uid[2],
         card->uid[3]);
 
-    if(storage_file_open(file, path, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
-        storage_file_write(file, buf, card->size);
+    bool ok = storage_file_open(file, furi_string_get_cstr(path), FSAM_WRITE, FSOM_CREATE_ALWAYS) &&
+              storage_file_write(file, buf, card->size) == card->size;
+
+    if(!ok) {
+        furi_string_reset(path);
     }
 
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
 }
 
-LegicStatus svc_dump(LegicSvc* svc, LegicCard* card) {
-    uint8_t* buf = malloc(LEGIC_MAX_SIZE);
+LegicStatus svc_dump(LegicSvc* svc, LegicCard* card, uint8_t* buf, FuriString* path) {
+    furi_string_reset(path);
     boost();
     LegicStatus st = legic_dump(&svc->rf, LEGIC_DEFAULT_IV, card, buf, LEGIC_MAX_SIZE);
     unboost();
 
     if(st == LegicOk) {
         memcpy(card->uid, buf, LEGIC_UID_LEN);
-        save_dump(card, buf);
+        save_dump(card, buf, path);
     }
 
     log_last(svc, "dump", st, card);
-    free(buf);
 
     return st;
 }
@@ -220,4 +221,67 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
 
     st25_set_var(svc->dev, St25RxIso15693);
     write_text(DIAG_PATH, out);
+}
+
+#define DUMP_EXT ".bin"
+
+void svc_saved_list(SvcSavedCb cb, void* ctx) {
+    Storage* st = furi_record_open(RECORD_STORAGE);
+    File* dir = storage_file_alloc(st);
+    FileInfo info;
+    char name[SVC_NAME_LEN + sizeof(DUMP_EXT)];
+
+    if(storage_dir_open(dir, DUMP_DIR)) {
+        while(storage_dir_read(dir, &info, name, sizeof(name))) {
+            size_t len = strlen(name);
+            size_t ext = strlen(DUMP_EXT);
+
+            // Only dumps: "<name>.bin" files, not logs or folders.
+            if(info.flags & FSF_DIRECTORY || len <= ext || strcmp(name + len - ext, DUMP_EXT)) {
+                continue;
+            }
+
+            name[len - ext] = '\0';
+            cb(name, ctx);
+        }
+    }
+
+    storage_dir_close(dir);
+    storage_file_free(dir);
+    furi_record_close(RECORD_STORAGE);
+}
+
+bool svc_load(const char* name, LegicCard* card, uint8_t* buf) {
+    Storage* st = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(st);
+    FuriString* path = furi_string_alloc_printf(DUMP_DIR "/%s" DUMP_EXT, name);
+    size_t got = 0;
+
+    if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
+        got = storage_file_read(file, buf, LEGIC_MAX_SIZE);
+    }
+
+    furi_string_free(path);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+
+    *card = (LegicCard){0};
+    card->type = legic_type_for_size(got);
+
+    if(card->type == 0 || got < LEGIC_UID_LEN) {
+        return false;
+    }
+
+    card->size = got;
+    memcpy(card->uid, buf, LEGIC_UID_LEN);
+
+    return true;
+}
+
+bool svc_mcc_ok(const uint8_t* mem) {
+    return mem[LEGIC_UID_END] == legic_mcc(mem);
+}
+
+const char* svc_type_name(uint8_t type) {
+    return legic_type_name(type);
 }

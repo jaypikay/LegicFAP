@@ -63,4 +63,10 @@ LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, u
 // Raw bits a card of `type` puts on air in its type reply for this IV.
 uint8_t legic_type_air(uint8_t iv, uint8_t type);
 
+// "MIM22", "MIM256", "MIM1024", or "unknown".
+const char* legic_type_name(uint8_t type);
+
+// Card type for a memory size (22, 256, 1024), 0 if none matches.
+uint8_t legic_type_for_size(uint16_t size);
+
 const char* legic_status_str(LegicStatus s);

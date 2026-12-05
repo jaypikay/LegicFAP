@@ -298,6 +298,29 @@ uint8_t legic_type_air(uint8_t iv, uint8_t type) {
     return raw;
 }
 
+uint8_t legic_type_for_size(uint16_t size) {
+    for(size_t i = 0; i < sizeof(geometries) / sizeof(geometries[0]); i++) {
+        if(geometries[i].size == size) {
+            return geometries[i].type;
+        }
+    }
+
+    return 0;
+}
+
+const char* legic_type_name(uint8_t type) {
+    switch(type) {
+    case TYPE_MIM22:
+        return "MIM22";
+    case TYPE_MIM256:
+        return "MIM256";
+    case TYPE_MIM1024:
+        return "MIM1024";
+    default:
+        return "unknown";
+    }
+}
+
 const char* legic_status_str(LegicStatus s) {
     switch(s) {
     case LegicOk:

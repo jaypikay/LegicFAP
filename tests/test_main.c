@@ -222,7 +222,20 @@ static void test_dump_retry(void) {
     CHECK(memcmp(buf, m.mem, m.size) == 0);
 }
 
+static void test_type_name(void) {
+    CHECK(strcmp(legic_type_name(0x0D), "MIM22") == 0);
+    CHECK(strcmp(legic_type_name(0x1D), "MIM256") == 0);
+    CHECK(strcmp(legic_type_name(0x3D), "MIM1024") == 0);
+    CHECK(strcmp(legic_type_name(0x15), "unknown") == 0);
+
+    CHECK(legic_type_for_size(22) == 0x0D);
+    CHECK(legic_type_for_size(256) == 0x1D);
+    CHECK(legic_type_for_size(1024) == 0x3D);
+    CHECK(legic_type_for_size(100) == 0);
+}
+
 int main(int argc, char** argv) {
+    test_type_name();
     test_air();
     test_dump_retry();
     test_late_tx();

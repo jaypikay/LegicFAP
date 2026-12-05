@@ -13,8 +13,27 @@ void svc_free(LegicSvc* svc);
 
 LegicStatus svc_info(LegicSvc* svc, LegicCard* card);
 
-// Dumps the card and saves it as <UID>.bin on the SD card.
-LegicStatus svc_dump(LegicSvc* svc, LegicCard* card);
+// Dumps the card into buf (LEGIC_MAX_SIZE bytes) and saves it as <UID>.bin on
+// the SD card. path gets the file written, empty if none.
+LegicStatus svc_dump(LegicSvc* svc, LegicCard* card, uint8_t* buf, FuriString* path);
+
+#define SVC_NAME_LEN 16
+
+// Called once per saved dump (file name without extension, e.g. "7919687D").
+typedef void (*SvcSavedCb)(const char* name, void* ctx);
+
+// Lists saved dumps in the dump directory, in directory order.
+void svc_saved_list(SvcSavedCb cb, void* ctx);
+
+// Loads a saved dump into buf (LEGIC_MAX_SIZE bytes). card gets size, UID and
+// the type implied by the size. False if missing or not a LEGIC Prime size.
+bool svc_load(const char* name, LegicCard* card, uint8_t* buf);
+
+// True if byte 4 of a card image is the UID checksum (MCC) of bytes 0-3.
+bool svc_mcc_ok(const uint8_t* mem);
+
+// "MIM22", "MIM256", "MIM1024", or "unknown".
+const char* svc_type_name(uint8_t type);
 
 // One handshake. Report in out and in /ext/legic/diag.txt.
 void svc_diag(LegicSvc* svc, FuriString* out);

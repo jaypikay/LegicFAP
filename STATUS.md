@@ -60,7 +60,7 @@ make -C tests
 ufbt && ufbt launch                         # close the app on the Flipper first
 python3 tools/pm3_sim_repeat.py left 8      # Info x8 against the sim
 tools/info_n.sh 8                           # Info x8, real card on the Flipper
-tools/info_n.sh 3 right 9                   # Dump x3, real card
+tools/info_n.sh 3 dump 9                    # Dump x3, real card
 python3 tools/pm3_sim_repeat.py right 1 8 --trace   # Dump + sim trace
 ```
 

@@ -4,7 +4,7 @@ App(
     apptype=FlipperAppType.EXTERNAL,
     entry_point="legic_app",
     stack_size=4 * 1024,
-    requires=["gui", "dialogs", "storage"],
+    requires=["gui", "storage"],
     fap_category="NFC",
     fap_version="0.1",
     fap_description="LEGIC Prime reader (experimental)",
