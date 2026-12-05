@@ -57,6 +57,12 @@ static void on_cmd(MockCard* m, uint32_t cmd, uint8_t n) {
         uint8_t crc = legic_crc4(cmd, m->cmd_bits, v);
         put_bits(m, v | crc << 8, RX_BITS);
         lprng_forward(&m->prng, 1);
+
+        // A bad slot on air, as a weak first '1' gives on hardware.
+        if(++m->reads == m->corrupt_read) {
+            m->resp[0] ^= 1;
+        }
+
         return;
     }
 

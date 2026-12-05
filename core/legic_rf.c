@@ -238,28 +238,46 @@ LegicStatus legic_info(LegicRf* rf, LegicCard* card) {
     return st;
 }
 
+// One field-on session reading [from, to) clipped to the card size.
+static LegicStatus dump_chunk(
+    LegicRf* rf,
+    uint8_t iv,
+    LegicCard* card,
+    uint8_t* buf,
+    uint16_t from,
+    uint16_t* len) {
+    LegicStatus st = legic_connect(rf, iv, card);
+
+    if(st == LegicOk && *len > card->size) {
+        *len = card->size;
+    }
+
+    uint16_t to = MIN(*len, from + LEGIC_DUMP_CHUNK);
+
+    for(uint16_t i = from; st == LegicOk && i < to; i++) {
+        st = legic_read(rf, card, i, &buf[i]);
+    }
+
+    legic_disconnect(rf);
+
+    return st;
+}
+
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len) {
     rf->reads_ok = 0;
 
     for(uint16_t from = 0; from < len; from += LEGIC_DUMP_CHUNK) {
-        LegicStatus st = legic_connect(rf, iv, card);
+        LegicStatus st = LegicErrNoCard;
 
-        if(st == LegicOk && len > card->size) {
-            len = card->size;
+        for(uint8_t t = 0; t < LEGIC_DUMP_TRIES && st != LegicOk; t++) {
+            st = dump_chunk(rf, iv, card, buf, from, &len);
         }
-
-        uint16_t to = MIN(len, from + LEGIC_DUMP_CHUNK);
-
-        for(uint16_t i = from; st == LegicOk && i < to; i++) {
-            st = legic_read(rf, card, i, &buf[i]);
-            rf->reads_ok += st == LegicOk;
-        }
-
-        legic_disconnect(rf);
 
         if(st != LegicOk) {
             return st;
         }
+
+        rf->reads_ok = MIN(len, from + LEGIC_DUMP_CHUNK);
     }
 
     return LegicOk;

@@ -41,6 +41,8 @@ typedef struct {
     bool resp_is_ack;
     uint32_t timing_errors;
     uint32_t tx_delay_us; // simulated driver lateness per frame
+    uint32_t reads; // read replies sent
+    uint32_t corrupt_read; // flip one bit of this read reply (1-based), 0 = never
 } MockCard;
 
 void mock_init(MockCard* m, uint8_t type, MockPresence presence);

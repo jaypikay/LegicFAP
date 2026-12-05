@@ -205,8 +205,26 @@ static void test_late_tx(void) {
     CHECK(m.timing_errors == 0);
 }
 
+// One bad reply mid-dump: the chunk is retried and the dump still matches.
+// Hardware: a real-card Dump failed after 92 and 199 of 256 reads.
+static void test_dump_retry(void) {
+    MockCard m;
+    LegicRf rf;
+    LegicCard c;
+    uint8_t buf[LEGIC_MAX_SIZE] = {0};
+
+    mock_init(&m, 0x1D, MockPresent);
+    m.corrupt_read = 100;
+    LegicHw hw = mock_hw(&m);
+    legic_rf_init(&rf, &hw);
+
+    CHECK(legic_dump(&rf, LEGIC_DEFAULT_IV, &c, buf, LEGIC_MAX_SIZE) == LegicOk);
+    CHECK(memcmp(buf, m.mem, m.size) == 0);
+}
+
 int main(int argc, char** argv) {
     test_air();
+    test_dump_retry();
     test_late_tx();
     test_wave();
     test_reference(REF_DUMP);

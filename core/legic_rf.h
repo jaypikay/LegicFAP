@@ -12,6 +12,7 @@
 #define LEGIC_UID_END       4
 #define LEGIC_WRITE_MIN_IDX 5
 #define LEGIC_DUMP_CHUNK    32
+#define LEGIC_DUMP_TRIES    3 // per chunk: a rare bad reply ends a session, not the dump
 
 typedef enum {
     LegicOk,
@@ -55,7 +56,8 @@ LegicStatus legic_write(LegicRf* rf, const LegicCard* card, uint16_t idx, uint8_
 LegicStatus legic_info(LegicRf* rf, LegicCard* card);
 
 // Reads [0, len) clipped to card size, reconnecting every LEGIC_DUMP_CHUNK bytes
-// so each field-on session stays short.
+// so each field-on session stays short. A failed chunk is retried up to
+// LEGIC_DUMP_TRIES times.
 LegicStatus legic_dump(LegicRf* rf, uint8_t iv, LegicCard* card, uint8_t* buf, uint16_t len);
 
 // Raw bits a card of `type` puts on air in its type reply for this IV.
