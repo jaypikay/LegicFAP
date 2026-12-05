@@ -144,6 +144,7 @@ static void field(void* ctx, LegicField state) {
 
     furi_delay_ms(FIELD_SETTLE_MS);
     dev->dbg.n_tx = 0;
+    dev->dbg.n_rx = 0;
     memset(dev->phase, LEGIC_PHASE_NONE, sizeof(dev->phase));
     dev->first_n = 0;
     dev->crit = __furi_critical_enter();
@@ -281,6 +282,10 @@ static uint64_t rx(void* ctx, uint8_t slots, uint32_t start_us) {
 
     dev->dbg.leave_us = MAX(dev->dbg.leave_us, (int32_t)(t1 - t0));
     dev->dbg.decode_us = MAX(dev->dbg.decode_us, (int32_t)(t2 - t1));
+
+    if(dev->dbg.n_rx < ST25_DBG_TX) {
+        dev->dbg.rx_decode_us[dev->dbg.n_rx++] = (int16_t)(t2 - t1);
+    }
     memcpy(dev->dbg.edges, edges, MIN(slots, ST25_DBG_SLOTS) * sizeof(edges[0]));
 
     return raw;

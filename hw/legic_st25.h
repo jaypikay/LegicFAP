@@ -24,6 +24,8 @@ typedef struct {
     uint8_t n_tx;
     int32_t leave_us; // worst transparent-mode exit time
     int32_t decode_us; // worst reply decode time
+    int16_t rx_decode_us[ST25_DBG_TX]; // per rx: decode time
+    uint8_t n_rx;
     int8_t phase; // reply phase (us) found by the decoder this session
 } St25Dbg;
 

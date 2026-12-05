@@ -168,23 +168,37 @@ __attribute__((optimize("O2"))) uint64_t legic_bin_slots(
     int8_t* phase,
     uint16_t* slot_edges) {
     uint16_t edges[MAX_SLOTS] = {0};
-    uint16_t level = one_level(cum, n_bins);
-    uint64_t raw = 0;
+    uint16_t level = 0;
+    int32_t best = *phase;
 
     slots = slots > MAX_SLOTS ? MAX_SLOTS : slots;
 
-    // Silence keeps the phase unknown: it says nothing about the timing.
-    if(level >= MIN_ONE_EDGES) {
-        int32_t best = *phase;
+    // Known phase: its own strongest slot is the '1' level. The full-capture
+    // scan costs ~80us on 12 slots (measured) and only the first reply needs it.
+    if(best != LEGIC_PHASE_NONE) {
+        grid(cum, slots, best, UINT16_MAX, edges);
 
-        // A known phase is tried alone first; neighbours only if it looks unclean.
-        if(best == LEGIC_PHASE_NONE) {
-            best = search(cum, slots, 0, PHASE_MAX_US, level, edges);
-        } else if(grid(cum, slots, best, level, edges), !clean(edges, slots, level)) {
-            best = search(cum, slots, best, LEGIC_BIN_US, level, edges);
+        for(uint8_t k = 0; k < slots; k++) {
+            level = edges[k] > level ? edges[k] : level;
         }
 
-        grid(cum, slots, best, level, edges);
+        if(level >= MIN_ONE_EDGES && !clean(edges, slots, level)) {
+            best = search(cum, slots, best, LEGIC_BIN_US, level, edges);
+            grid(cum, slots, best, level, edges);
+        }
+    } else {
+        level = one_level(cum, n_bins);
+
+        if(level >= MIN_ONE_EDGES) {
+            best = search(cum, slots, 0, PHASE_MAX_US, level, edges);
+            grid(cum, slots, best, level, edges);
+        }
+    }
+
+    uint64_t raw = 0;
+
+    // Silence keeps the phase as it was: it says nothing about the timing.
+    if(level >= MIN_ONE_EDGES) {
         *phase = (int8_t)best;
 
         for(uint8_t k = 0; k < slots; k++) {

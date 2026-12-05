@@ -3,6 +3,7 @@
 #include "core/legic_wave.h"
 
 #include <furi.h>
+#include <furi_hal.h>
 #include <storage/storage.h>
 
 #define DUMP_DIR "/ext/legic"
@@ -58,6 +59,12 @@ static void log_last(LegicSvc* svc, const char* op, LegicStatus st, const LegicC
     for(uint8_t k = 0; k < st25_dbg(svc->dev)->n_tx; k++) {
         furi_string_cat_printf(
             log, " %d/%d", st25_dbg(svc->dev)->tx_slack_us[k], st25_dbg(svc->dev)->tx_prep_us[k]);
+    }
+
+    furi_string_cat(log, " rxdec");
+
+    for(uint8_t k = 0; k < st25_dbg(svc->dev)->n_rx; k++) {
+        furi_string_cat_printf(log, " %d", st25_dbg(svc->dev)->rx_decode_us[k]);
     }
 
     furi_string_cat(log, "\n");
