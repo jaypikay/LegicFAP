@@ -9,6 +9,9 @@
 #include <lib/drivers/st25r3916_reg.h>
 #include <stm32wbxx_ll_gpio.h>
 
+// A card keeps its session through a short field gap and then reads the next
+// IV as a command (Dump reconnects every 32 bytes). Keep the field off this long.
+#define FIELD_OFF_MIN_MS 50
 #define FIELD_SETTLE_MS 100 // after wake the receiver needs time; 5ms failed, 30ms mostly worked
 #define TAG_BIT_US      100
 #define WAVE_BYTES      64 // 2.3ms / 4.72us / 8, longest write frame
@@ -37,6 +40,7 @@ struct LegicSt25 {
     uint16_t* first_cum; // copy of the first rx's bins, for Diag
     size_t first_n;
     St25RxVar var;
+    uint32_t field_off_tick; // furi tick when the field last went off, 0 = never
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -127,8 +131,15 @@ static void field(void* ctx, LegicField state) {
         furi_hal_nfc_reset_mode();
         furi_hal_nfc_low_power_mode_start();
         furi_hal_nfc_release();
+        dev->field_off_tick = furi_get_tick();
 
         return;
+    }
+
+    uint32_t off_ms = furi_get_tick() - dev->field_off_tick;
+
+    if(dev->field_off_tick && off_ms < FIELD_OFF_MIN_MS) {
+        furi_delay_ms(FIELD_OFF_MIN_MS - off_ms);
     }
 
     furi_hal_nfc_acquire();

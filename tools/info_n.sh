@@ -16,5 +16,5 @@ sleep 1
 
 for i in $(seq $1); do
   $PY tools/flipper_cli.py $PORT "input send ok short" "sleep:$WAIT" "input send back short" "sleep:0.3" \
-    "storage read /ext/legic/last.txt" | grep -E "^(info|dump)" | cut -c1-44
+    "storage read /ext/legic/last.txt" | grep -E "^(info|dump)" | sed -E "s/ raw [0-9A-F]+//; s/ edges( [0-9]+)+//" | cut -c1-120
 done
