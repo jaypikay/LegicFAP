@@ -1,6 +1,7 @@
 #include "legic_crc.h"
 #include "legic_rf.h"
 #include "mock_card.h"
+#include "test_tag.h"
 #include "test_wave.h"
 #include <stdio.h>
 #include <string.h>
@@ -235,6 +236,7 @@ static void test_type_name(void) {
 }
 
 int main(int argc, char** argv) {
+    test_tag();
     test_type_name();
     test_air();
     test_dump_retry();
