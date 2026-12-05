@@ -285,3 +285,23 @@ bool svc_mcc_ok(const uint8_t* mem) {
 const char* svc_type_name(uint8_t type) {
     return legic_type_name(type);
 }
+
+#define PROBE_PATH DUMP_DIR "/probe.txt"
+#define PROBE_EDGES 400
+
+void svc_probe_listen(LegicSvc* svc, uint32_t ms, FuriString* out) {
+    St25Edge* edges = malloc(PROBE_EDGES * sizeof(St25Edge));
+
+    boost();
+    size_t n = st25_probe_listen(svc->dev, ms, edges, PROBE_EDGES);
+    unboost();
+
+    furi_string_reset(out);
+
+    for(size_t i = 0; i < n; i++) {
+        furi_string_cat_printf(out, "%lu %c%u\n", edges[i].t_us, edges[i].pin ? 'M' : 'I', edges[i].level);
+    }
+
+    write_text(PROBE_PATH, out);
+    free(edges);
+}

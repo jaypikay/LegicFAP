@@ -349,3 +349,105 @@ size_t st25_first_bins(const LegicSt25* dev, const uint16_t** cum) {
 void st25_set_var(LegicSt25* dev, St25RxVar var) {
     dev->var = var;
 }
+
+/*
+ *  Listener transparent mode, as Momentum's ISO15693 listener sets it up:
+ *    IRQ pin <- reader signal demodulated by the chip
+ *    MOSI    -> tag load modulation (we toggle it at 212 kHz for a '1')
+ */
+static void listen_on(void) {
+    furi_hal_nfc_acquire();
+    furi_hal_nfc_low_power_mode_stop();
+
+    st25r3916_change_reg_bits(
+        spi(),
+        ST25R3916_REG_MODE,
+        ST25R3916_REG_MODE_om_mask | ST25R3916_REG_MODE_tr_am,
+        ST25R3916_REG_MODE_om_targ_nfca | ST25R3916_REG_MODE_tr_am_ook);
+    st25r3916_change_reg_bits(
+        spi(), ST25R3916_REG_OP_CONTROL, ST25R3916_REG_OP_CONTROL_rx_en, ST25R3916_REG_OP_CONTROL_rx_en);
+    st25r3916_change_reg_bits(
+        spi(), ST25R3916_REG_MODE, ST25R3916_REG_MODE_targ, ST25R3916_REG_MODE_targ_targ);
+
+    // Receiver as the ISO15693 listener leaves it (see Momentum furi_hal_nfc_iso15693.c).
+    st25r3916_write_reg(
+        spi(),
+        ST25R3916_REG_RX_CONF1,
+        ST25R3916_REG_RX_CONF1_z12k | ST25R3916_REG_RX_CONF1_h80 | ST25R3916_REG_RX_CONF1_lp_600khz);
+    st25r3916_write_reg(
+        spi(),
+        ST25R3916_REG_RX_CONF2,
+        ST25R3916_REG_RX_CONF2_agc6_3 | ST25R3916_REG_RX_CONF2_agc_m |
+            ST25R3916_REG_RX_CONF2_agc_en | ST25R3916_REG_RX_CONF2_sqm_dyn);
+    st25r3916_write_reg(spi(), ST25R3916_REG_RX_CONF3, 0x00);
+    st25r3916_write_reg(spi(), ST25R3916_REG_RX_CONF4, 0x00);
+    st25r3916_write_reg(
+        spi(),
+        ST25R3916_REG_CORR_CONF1,
+        ST25R3916_REG_CORR_CONF1_corr_s0 | ST25R3916_REG_CORR_CONF1_corr_s1 |
+            ST25R3916_REG_CORR_CONF1_corr_s4);
+    st25r3916_write_reg(spi(), ST25R3916_REG_CORR_CONF2, ST25R3916_REG_CORR_CONF2_corr_s8);
+
+    st25r3916_get_irq(spi());
+    st25r3916_mask_irq(spi(), ST25R3916_IRQ_MASK_ALL);
+
+    furi_hal_gpio_disable_int_callback(&gpio_nfc_irq_rfid_pull);
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_TRANSPARENT_MODE);
+    furi_hal_spi_bus_handle_deinit(spi());
+    furi_hal_gpio_write(&gpio_spi_r_mosi, false);
+    furi_hal_gpio_init(&gpio_spi_r_mosi, GpioModeOutputPushPull, GpioPullNo, GpioSpeedVeryHigh);
+    furi_hal_gpio_init(&gpio_nfc_irq_rfid_pull, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
+    furi_hal_gpio_init(&gpio_spi_r_miso, GpioModeInput, GpioPullNo, GpioSpeedVeryHigh);
+}
+
+static void listen_off(void) {
+    furi_hal_gpio_write(&gpio_nfc_cs, false);
+    furi_hal_gpio_write(&gpio_nfc_cs, true);
+    furi_hal_spi_bus_handle_init(spi());
+    st25r3916_direct_cmd(spi(), ST25R3916_CMD_STOP);
+    st25r3916_change_reg_bits(
+        spi(), ST25R3916_REG_MODE, ST25R3916_REG_MODE_targ, ST25R3916_REG_MODE_targ_init);
+    furi_hal_gpio_enable_int_callback(&gpio_nfc_irq_rfid_pull);
+
+    furi_hal_nfc_reset_mode();
+    furi_hal_nfc_low_power_mode_start();
+    furi_hal_nfc_release();
+}
+
+size_t st25_probe_listen(LegicSt25* dev, uint32_t ms, St25Edge* edges, size_t max) {
+    size_t n = 0;
+
+    listen_on();
+
+    uint32_t t0 = now_us(dev);
+    uint32_t end = t0 + ms * 1000;
+    bool last_i = furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
+    bool last_m = furi_hal_gpio_read(&gpio_spi_r_miso);
+
+    // Interrupts off: the reader's pauses are 20us wide. 20ms at a time.
+    while((int32_t)(end - now_us(dev)) > 0) {
+        __FuriCriticalInfo crit = __furi_critical_enter();
+        uint32_t slice_end = now_us(dev) + 20000;
+
+        while((int32_t)(slice_end - now_us(dev)) > 0 && n < max) {
+            bool i = furi_hal_gpio_read(&gpio_nfc_irq_rfid_pull);
+            bool m = furi_hal_gpio_read(&gpio_spi_r_miso);
+
+            if(i != last_i) {
+                edges[n++] = (St25Edge){now_us(dev) - t0, 0, i};
+                last_i = i;
+            }
+
+            if(m != last_m && n < max) {
+                edges[n++] = (St25Edge){now_us(dev) - t0, 1, m};
+                last_m = m;
+            }
+        }
+
+        __furi_critical_exit(crit);
+    }
+
+    listen_off();
+
+    return n;
+}

@@ -32,6 +32,7 @@ typedef enum {
     MenuDump,
     MenuSaved,
     MenuDiag,
+    MenuProbe,
 } MenuItem;
 
 typedef struct {
@@ -225,6 +226,11 @@ static bool custom_cb(void* ctx, uint32_t event) {
     case MenuDiag:
         run_diag(app);
         return true;
+    case MenuProbe:
+        svc_probe_listen(app->svc, 15000, app->text);
+        furi_string_set(app->text, "probe.txt saved");
+        show_text(app, AppViewMenu, TextBoxFontText);
+        return true;
     default:
         return false;
     }
@@ -265,6 +271,7 @@ static App* app_alloc(void) {
     submenu_add_item(app->menu, "Dump Card", MenuDump, menu_cb, app);
     submenu_add_item(app->menu, "Saved Cards", MenuSaved, menu_cb, app);
     submenu_add_item(app->menu, "Diagnostics", MenuDiag, menu_cb, app);
+    submenu_add_item(app->menu, "Sim probe", MenuProbe, menu_cb, app);
     view_dispatcher_add_view(app->vd, AppViewMenu, submenu_get_view(app->menu));
 
     app->loading = loading_alloc();

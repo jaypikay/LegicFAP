@@ -35,5 +35,8 @@ bool svc_mcc_ok(const uint8_t* mem);
 // "MIM22", "MIM256", "MIM1024", or "unknown".
 const char* svc_type_name(uint8_t type);
 
+// Records the reader's demodulated signal for `ms` ms into out (text, for the SD card).
+void svc_probe_listen(LegicSvc* svc, uint32_t ms, FuriString* out);
+
 // One handshake. Report in out and in /ext/legic/diag.txt.
 void svc_diag(LegicSvc* svc, FuriString* out);

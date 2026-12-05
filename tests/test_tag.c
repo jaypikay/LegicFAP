@@ -3,6 +3,7 @@
 #include "legic_crc.h"
 #include "legic_rf.h"
 #include "legic_tag.h"
+#include "legic_tag_hw.h"
 #include "legic_wave.h"
 
 #include <stdio.h>
@@ -150,7 +151,69 @@ static void test_garbage(void) {
     CHECK(!legic_tag_init(&tag, mem, 100));
 }
 
+// A scripted reader through the tag hardware interface: the step function must
+// answer exactly 330us after the reader's last pause and report idle on timeout.
+typedef struct {
+    uint32_t raw[4];
+    uint8_t len[4];
+    uint32_t end_us[4];
+    unsigned n;
+    unsigned next;
+    uint32_t tx_start;
+    uint32_t tx_raw;
+    uint8_t tx_len;
+} Script;
+
+static bool s_rx(void* c, uint32_t timeout, uint32_t* raw, uint8_t* len, uint32_t* end) {
+    Script* s = c;
+
+    (void)timeout;
+
+    if(s->next >= s->n) {
+        return false;
+    }
+
+    *raw = s->raw[s->next];
+    *len = s->len[s->next];
+    *end = s->end_us[s->next];
+    s->next++;
+
+    return true;
+}
+
+static void s_tx(void* c, uint32_t raw, uint8_t len, uint32_t start) {
+    Script* s = c;
+
+    s->tx_raw = raw;
+    s->tx_len = len;
+    s->tx_start = start;
+}
+
+static bool s_stop(void* c) {
+    (void)c;
+
+    return false;
+}
+
+static void test_step(void) {
+    uint8_t mem[256];
+    LegicTag tag;
+    Script s = {.n = 1, .raw = {0x01}, .len = {7}, .end_us = {1000}};
+    LegicTagHw hw = {.ctx = &s, .rx = s_rx, .tx = s_tx, .stop = s_stop};
+
+    image(mem, sizeof(mem));
+    CHECK(legic_tag_init(&tag, mem, sizeof(mem)));
+
+    CHECK(legic_tag_step(&tag, &hw, 1000) == LegicTagStepReply);
+    CHECK(s.tx_start == 1000 + LEGIC_TAG_REPLY_US);
+    CHECK(s.tx_len == 6);
+    CHECK(s.tx_raw == legic_type_air(1, 0x1D));
+
+    CHECK(legic_tag_step(&tag, &hw, 1000) == LegicTagStepIdle);
+}
+
 void test_tag(void) {
+    test_step();
     test_sizes();
     test_ivs();
     test_garbage();

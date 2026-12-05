@@ -1,5 +1,6 @@
 #include "legic_tag.h"
 #include "legic_crc.h"
+#include "legic_tag_hw.h"
 
 #include <stddef.h>
 
@@ -125,4 +126,23 @@ bool legic_tag_frame(LegicTag* tag, uint32_t raw, uint8_t len, LegicTagReply* re
     }
 
     return on_command(tag, raw, len, reply);
+}
+
+LegicTagStep legic_tag_step(LegicTag* tag, const LegicTagHw* hw, uint32_t timeout_us) {
+    uint32_t raw = 0;
+    uint8_t len = 0;
+    uint32_t end_us = 0;
+    LegicTagReply reply;
+
+    if(!hw->rx(hw->ctx, timeout_us, &raw, &len, &end_us)) {
+        return LegicTagStepIdle;
+    }
+
+    if(!legic_tag_frame(tag, raw, len, &reply)) {
+        return LegicTagStepFrame;
+    }
+
+    hw->tx(hw->ctx, reply.raw, reply.len, end_us + LEGIC_TAG_REPLY_US);
+
+    return LegicTagStepReply;
 }
