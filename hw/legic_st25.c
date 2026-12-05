@@ -41,6 +41,8 @@ struct LegicSt25 {
     size_t first_n;
     St25RxVar var;
     uint32_t field_off_tick; // furi tick when the field last went off, 0 = never
+    LegicTagHw tag_hw;
+    volatile bool abort;
 };
 
 static const FuriHalSpiBusHandle* spi(void) {
@@ -450,4 +452,143 @@ size_t st25_probe_listen(LegicSt25* dev, uint32_t ms, St25Edge* edges, size_t ma
     listen_off();
 
     return n;
+}
+
+/*
+ *  Reader frame on MISO (idle high, a pause is a ~12us low pulse):
+ *
+ *    ‾‾|_|‾‾‾‾‾‾‾‾‾|_|‾‾‾‾‾|_|‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
+ *      p0    100us   p1 60us p2    no pause within 150us = end of frame
+ *      bit0 = 1       bit1 = 0
+ */
+#define TAG_BIT1_MIN_US   80
+#define TAG_PAUSE_NOM_US  20 // the reader's pause; MISO shows ~12us of it
+#define TAG_SLOT_PERIODS  21 // subcarrier periods per tag slot, 99.1us
+#define TAG_PERIOD_CYC    302 // 64 MHz cycles per 212 kHz period
+#define TAG_FRAME_MAX     23
+
+static bool miso(void) {
+    return furi_hal_gpio_read(&gpio_spi_r_miso);
+}
+
+static uint32_t cyc_us(const LegicSt25* dev, uint32_t cyc) {
+    return cyc / dev->cyc_per_us;
+}
+
+// Waits for a reader frame. Runs with interrupts masked for the length of one
+// frame only; between waits they are let through.
+static bool tag_rx(void* ctx, uint32_t timeout_us, uint32_t* raw, uint8_t* len, uint32_t* end_us) {
+    LegicSt25* dev = ctx;
+    uint32_t t_start = now_us(dev);
+    uint32_t wait_end = t_start + timeout_us;
+
+    for(;;) {
+        if((int32_t)(wait_end - now_us(dev)) <= 0 || dev->abort) {
+            return false;
+        }
+
+        __FuriCriticalInfo crit = __furi_critical_enter();
+        uint32_t slice_end = now_us(dev) + 2000;
+
+        // Wait for the first pause.
+        while(miso() && (int32_t)(slice_end - now_us(dev)) > 0) {
+        }
+
+        if(miso()) {
+            __furi_critical_exit(crit);
+            continue;
+        }
+
+        uint32_t first = DWT->CYCCNT;
+        uint32_t prev = first;
+        uint32_t bits = 0;
+        uint8_t n = 0;
+
+        for(;;) {
+            while(!miso()) {
+            }
+
+            // Next pause within the end-of-frame time, else the frame is over.
+            uint32_t limit = prev + LEGIC_TAG_END_US * dev->cyc_per_us;
+
+            while(miso() && (int32_t)(limit - DWT->CYCCNT) > 0) {
+            }
+
+            if(miso()) {
+                break;
+            }
+
+            uint32_t now = DWT->CYCCNT;
+            bool one = cyc_us(dev, now - prev) >= TAG_BIT1_MIN_US;
+
+            if(n < TAG_FRAME_MAX) {
+                bits |= (uint32_t)one << n;
+            }
+
+            n++;
+            prev = now;
+        }
+
+        uint32_t synced = now_us(dev);
+        uint32_t ago = cyc_us(dev, DWT->CYCCNT - prev);
+
+        *raw = bits;
+        *len = n > TAG_FRAME_MAX ? TAG_FRAME_MAX : n;
+        *end_us = synced - ago + TAG_PAUSE_NOM_US;
+
+        __furi_critical_exit(crit);
+        return true;
+    }
+}
+
+// Subcarrier = MOSI toggling at 212 kHz. A 0 slot leaves MOSI low.
+static void tag_tx(void* ctx, uint32_t raw, uint8_t len, uint32_t start_us) {
+    LegicSt25* dev = ctx;
+    __FuriCriticalInfo crit = __furi_critical_enter();
+    uint32_t t = DWT->CYCCNT + (int32_t)(start_us - now_us(dev)) * (int32_t)dev->cyc_per_us;
+
+    while((int32_t)(t - DWT->CYCCNT) > 0) {
+    }
+
+    for(uint8_t k = 0; k < len; k++) {
+        bool one = raw >> k & 1;
+
+        for(uint8_t p = 0; p < TAG_SLOT_PERIODS; p++) {
+            if(one) {
+                furi_hal_gpio_write(&gpio_spi_r_mosi, true);
+            }
+
+            t += TAG_PERIOD_CYC / 2;
+            while((int32_t)(t - DWT->CYCCNT) > 0) {
+            }
+
+            furi_hal_gpio_write(&gpio_spi_r_mosi, false);
+            t += TAG_PERIOD_CYC - TAG_PERIOD_CYC / 2;
+            while((int32_t)(t - DWT->CYCCNT) > 0) {
+            }
+        }
+    }
+
+    __furi_critical_exit(crit);
+}
+
+static bool tag_stop(void* ctx) {
+    return ((LegicSt25*)ctx)->abort;
+}
+
+const LegicTagHw* st25_listen_start(LegicSt25* dev) {
+    dev->abort = false;
+    dev->tag_hw = (LegicTagHw){.ctx = dev, .rx = tag_rx, .tx = tag_tx, .stop = tag_stop};
+    listen_on();
+
+    return &dev->tag_hw;
+}
+
+void st25_listen_stop(LegicSt25* dev) {
+    UNUSED(dev);
+    listen_off();
+}
+
+void st25_listen_abort(LegicSt25* dev) {
+    dev->abort = true;
 }

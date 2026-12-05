@@ -9,6 +9,7 @@
 #pragma once
 
 #include "../core/legic_hw.h"
+#include "../core/legic_tag_hw.h"
 
 #include <stddef.h>
 
@@ -68,3 +69,12 @@ typedef struct {
 } St25Edge;
 
 size_t st25_probe_listen(LegicSt25* dev, uint32_t ms, St25Edge* edges, size_t max);
+
+// Card simulation. listen_start puts the chip in listener transparent mode and
+// returns hardware for legic_tag_step; listen_stop restores the chip.
+// The driver owns the stop flag: st25_listen_abort() makes tag->stop true.
+const LegicTagHw* st25_listen_start(LegicSt25* dev);
+
+void st25_listen_stop(LegicSt25* dev);
+
+void st25_listen_abort(LegicSt25* dev);

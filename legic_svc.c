@@ -2,6 +2,7 @@
 #include "hw/legic_st25.h"
 #include "core/legic_wave.h"
 #include "core/legic_crc.h"
+#include "core/legic_tag.h"
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -287,21 +288,40 @@ const char* svc_type_name(uint8_t type) {
 }
 
 #define PROBE_PATH DUMP_DIR "/probe.txt"
-#define PROBE_EDGES 400
+#define SIM_IDLE_US 20000
 
+// Simulates a saved card for `ms` ms (bench). out: frames and replies counted.
 void svc_probe_listen(LegicSvc* svc, uint32_t ms, FuriString* out) {
-    St25Edge* edges = malloc(PROBE_EDGES * sizeof(St25Edge));
-
-    boost();
-    size_t n = st25_probe_listen(svc->dev, ms, edges, PROBE_EDGES);
-    unboost();
+    LegicCard card;
+    uint8_t* mem = malloc(LEGIC_MAX_SIZE);
+    LegicTag tag;
+    uint32_t frames = 0;
+    uint32_t replies = 0;
 
     furi_string_reset(out);
 
-    for(size_t i = 0; i < n; i++) {
-        furi_string_cat_printf(out, "%lu %c%u\n", edges[i].t_us, edges[i].pin ? 'M' : 'I', edges[i].level);
+    if(!svc_load("7919687D", &card, mem) || !legic_tag_init(&tag, mem, card.size)) {
+        furi_string_set(out, "load failed");
+        write_text(PROBE_PATH, out);
+        free(mem);
+        return;
     }
 
+    boost();
+    const LegicTagHw* hw = st25_listen_start(svc->dev);
+    uint32_t end = furi_get_tick() + ms;
+
+    while((int32_t)(end - furi_get_tick()) > 0) {
+        LegicTagStep step = legic_tag_step(&tag, hw, SIM_IDLE_US);
+
+        frames += step != LegicTagStepIdle;
+        replies += step == LegicTagStepReply;
+    }
+
+    st25_listen_stop(svc->dev);
+    unboost();
+
+    furi_string_printf(out, "frames %lu replies %lu reads %u state %d\n", frames, replies, tag.reads, tag.state);
     write_text(PROBE_PATH, out);
-    free(edges);
+    free(mem);
 }
