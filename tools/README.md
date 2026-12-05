@@ -16,3 +16,8 @@
 - `pm3_sim_info.py`: starts `hf legic sim` through `pm3`, relaunches the app,
   presses Info, prints `last.txt` and `hf legic list`. Needs pexpect and both
   serial ports free. Run with the system `python3`.
+
+- `info_n.sh <n>`: relaunches the app and presses Info n times, printing
+  `last.txt` each time. For the real card on the Flipper (no Proxmark).
+- `keystream_offset.c`: brute-forces the card-side keystream offset that
+  explains a wrong read reply. Real card and sim both gave DE7 = +1 step.
