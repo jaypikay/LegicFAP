@@ -6,25 +6,36 @@
 #include <gui/modules/loading.h>
 #include <gui/modules/submenu.h>
 #include <gui/modules/text_box.h>
+#include <gui/view.h>
+#include <input/input.h>
 
 /*
  *  Menu ----select----> Loading --(done)--> Text (scrollable result)
  *   |                                        ^
- *   +--Saved Cards--> Saved list --select----+
+ *   +--Saved Cards--> Card action --View-----+
+ *                       |
+ *                       +--Simulate--> Sim view --Back--> Card action
  *
- *  Back: Text -> where it came from, Saved list -> Menu, Menu -> exit.
- *  Card operations block the app thread; the Loading view shows meanwhile.
+ *  Back: Text -> where it came from, Card action -> Saved list, Saved
+ *  list -> Menu, Menu -> exit. Card operations and simulation block the
+ *  app thread; the Loading / Sim view are drawn first so they show while
+ *  it does.
  */
 
 #define SAVED_MAX       64
 #define HEX_PER_LINE    8
 #define EVENT_SAVED_0   100 // custom event for saved card i is EVENT_SAVED_0 + i
+#define EVENT_ACT_VIEW  200
+#define EVENT_ACT_SIM   201
+#define EVENT_SIM_GO    202 // sim view shown, now actually run the simulation
 
 typedef enum {
     AppViewMenu,
     AppViewLoading,
     AppViewText,
     AppViewSaved,
+    AppViewAction,
+    AppViewSim,
 } AppView;
 
 typedef enum {
@@ -32,20 +43,28 @@ typedef enum {
     MenuDump,
     MenuSaved,
     MenuDiag,
-    MenuProbe,
 } MenuItem;
+
+typedef enum {
+    ActView,
+    ActSimulate,
+} ActionItem;
 
 typedef struct {
     ViewDispatcher* vd;
     Submenu* menu;
     Submenu* saved;
+    Submenu* action;
     Loading* loading;
     TextBox* text_box;
+    View* sim_view;
     FuriString* text;
     LegicSvc* svc;
-    uint8_t* buf;
+    uint8_t* buf; // active operation (read/dump/load) and, while simulating, the loaded card
     char names[SAVED_MAX][SVC_NAME_LEN];
     size_t n_names;
+    size_t selected; // index into names, for the action menu and simulate
+    volatile bool sim_stop;
     AppView current;
     AppView back_to;
 } App;
@@ -145,26 +164,58 @@ static void run_diag(App* app) {
     show_text(app, AppViewMenu, TextBoxFontText);
 }
 
-static void run_saved(App* app, size_t i) {
-    LegicCard card = {0};
+// Shows the saved card's details and hex dump (its file was already loaded
+// into app->buf by whoever opened the action menu).
+static void run_view_saved(App* app) {
+    LegicCard card = {.type = legic_type_for_size(0), .size = 0};
 
-    if(i >= app->n_names || !svc_load(app->names[i], &card, app->buf)) {
-        furi_string_set(app->text, "Cannot read this file.");
-        show_text(app, AppViewSaved, TextBoxFontText);
-        return;
-    }
-
-    furi_string_printf(app->text, "%s\n", app->names[i]);
+    svc_load(app->names[app->selected], &card, app->buf);
+    furi_string_printf(app->text, "%s\n", app->names[app->selected]);
     cat_card(app->text, &card, app->buf);
     furi_string_cat(app->text, "\n");
     cat_hex(app->text, app->buf, card.size);
-    show_text(app, AppViewSaved, TextBoxFontHex);
+    show_text(app, AppViewAction, TextBoxFontHex);
+}
+
+static bool sim_tick(void* ctx) {
+    App* app = ctx;
+
+    return !app->sim_stop;
+}
+
+static void run_simulate(App* app) {
+    LegicCard card = {0};
+
+    if(!svc_load(app->names[app->selected], &card, app->buf)) {
+        furi_string_set(app->text, "Cannot read this file.");
+        show_text(app, AppViewAction, TextBoxFontText);
+        return;
+    }
+
+    app->sim_stop = false;
+    svc_simulate(app->svc, &card, app->buf, sim_tick, app);
+    show(app, AppViewAction);
 }
 
 static void saved_cb(void* ctx, uint32_t index) {
     App* app = ctx;
 
     view_dispatcher_send_custom_event(app->vd, EVENT_SAVED_0 + index);
+}
+
+static void action_cb(void* ctx, uint32_t index) {
+    App* app = ctx;
+
+    view_dispatcher_send_custom_event(app->vd, index == ActView ? EVENT_ACT_VIEW : EVENT_ACT_SIM);
+}
+
+static void open_action(App* app, size_t i) {
+    app->selected = i;
+    submenu_reset(app->action);
+    submenu_set_header(app->action, app->names[i]);
+    submenu_add_item(app->action, "View", ActView, action_cb, app);
+    submenu_add_item(app->action, "Simulate", ActSimulate, action_cb, app);
+    show(app, AppViewAction);
 }
 
 static void collect_name(const char* name, void* ctx) {
@@ -212,7 +263,7 @@ static bool custom_cb(void* ctx, uint32_t event) {
     App* app = ctx;
 
     if(event >= EVENT_SAVED_0) {
-        run_saved(app, event - EVENT_SAVED_0);
+        open_action(app, event - EVENT_SAVED_0);
         return true;
     }
 
@@ -226,10 +277,15 @@ static bool custom_cb(void* ctx, uint32_t event) {
     case MenuDiag:
         run_diag(app);
         return true;
-    case MenuProbe:
-        svc_probe_listen(app->svc, 15000, app->text);
-        furi_string_set(app->text, "probe.txt saved");
-        show_text(app, AppViewMenu, TextBoxFontText);
+    case EVENT_ACT_VIEW:
+        run_view_saved(app);
+        return true;
+    case EVENT_ACT_SIM:
+        show(app, AppViewSim);
+        view_dispatcher_send_custom_event(app->vd, EVENT_SIM_GO);
+        return true;
+    case EVENT_SIM_GO:
+        run_simulate(app);
         return true;
     default:
         return false;
@@ -239,17 +295,40 @@ static bool custom_cb(void* ctx, uint32_t event) {
 static bool back_cb(void* ctx) {
     App* app = ctx;
 
-    if(app->current == AppViewMenu) {
+    switch(app->current) {
+    case AppViewMenu:
         return false;
-    }
-
-    if(app->current == AppViewLoading) {
+    case AppViewLoading:
+    case AppViewSim:
+        // Sim: the stop flag is set by the sim view's input callback, not here.
+        return true;
+    case AppViewText:
+        show(app, app->back_to);
+        return true;
+    case AppViewAction:
+        show(app, AppViewSaved);
+        return true;
+    default:
+        show(app, AppViewMenu);
         return true;
     }
+}
 
-    show(app, app->current == AppViewText ? app->back_to : AppViewMenu);
+static void sim_draw_cb(Canvas* canvas, void* model) {
+    UNUSED(model);
+    canvas_clear(canvas);
+    canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignCenter, "Simulating...");
+    canvas_draw_str_aligned(canvas, 64, 40, AlignCenter, AlignCenter, "Hold back to stop");
+}
 
-    return true;
+static bool sim_input_cb(InputEvent* event, void* ctx) {
+    App* app = ctx;
+
+    if(event->key == InputKeyBack) {
+        app->sim_stop = true;
+    }
+
+    return true; // consumed: the dispatcher's own Back handling must not run mid-sim
 }
 
 static App* app_alloc(void) {
@@ -271,7 +350,6 @@ static App* app_alloc(void) {
     submenu_add_item(app->menu, "Dump Card", MenuDump, menu_cb, app);
     submenu_add_item(app->menu, "Saved Cards", MenuSaved, menu_cb, app);
     submenu_add_item(app->menu, "Diagnostics", MenuDiag, menu_cb, app);
-    submenu_add_item(app->menu, "Sim probe", MenuProbe, menu_cb, app);
     view_dispatcher_add_view(app->vd, AppViewMenu, submenu_get_view(app->menu));
 
     app->loading = loading_alloc();
@@ -283,6 +361,15 @@ static App* app_alloc(void) {
     app->saved = submenu_alloc();
     view_dispatcher_add_view(app->vd, AppViewSaved, submenu_get_view(app->saved));
 
+    app->action = submenu_alloc();
+    view_dispatcher_add_view(app->vd, AppViewAction, submenu_get_view(app->action));
+
+    app->sim_view = view_alloc();
+    view_set_context(app->sim_view, app);
+    view_set_draw_callback(app->sim_view, sim_draw_cb);
+    view_set_input_callback(app->sim_view, sim_input_cb);
+    view_dispatcher_add_view(app->vd, AppViewSim, app->sim_view);
+
     return app;
 }
 
@@ -291,11 +378,15 @@ static void app_free(App* app) {
     view_dispatcher_remove_view(app->vd, AppViewLoading);
     view_dispatcher_remove_view(app->vd, AppViewText);
     view_dispatcher_remove_view(app->vd, AppViewSaved);
+    view_dispatcher_remove_view(app->vd, AppViewAction);
+    view_dispatcher_remove_view(app->vd, AppViewSim);
 
     submenu_free(app->menu);
     submenu_free(app->saved);
+    submenu_free(app->action);
     loading_free(app->loading);
     text_box_free(app->text_box);
+    view_free(app->sim_view);
     view_dispatcher_free(app->vd);
 
     furi_string_free(app->text);

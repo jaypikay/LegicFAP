@@ -287,41 +287,29 @@ const char* svc_type_name(uint8_t type) {
     return legic_type_name(type);
 }
 
-#define PROBE_PATH DUMP_DIR "/probe.txt"
 #define SIM_IDLE_US 20000
 
-// Simulates a saved card for `ms` ms (bench). out: frames and replies counted.
-void svc_probe_listen(LegicSvc* svc, uint32_t ms, FuriString* out) {
-    LegicCard card;
-    uint8_t* mem = malloc(LEGIC_MAX_SIZE);
-    LegicTag tag;
-    uint32_t frames = 0;
-    uint32_t replies = 0;
+// Simulates `card` (mem: card.size bytes) until stopped or on_tick returns
+// false. on_tick(ctx) is polled roughly every 20ms, e.g. to check for input.
+void svc_simulate(
+    LegicSvc* svc,
+    const LegicCard* card,
+    const uint8_t* mem,
+    bool (*on_tick)(void* ctx),
+    void* ctx) {
+    LegicTag tag = {0};
 
-    furi_string_reset(out);
+    legic_tag_init(&tag, mem, card->size);
 
-    if(!svc_load("7919687D", &card, mem) || !legic_tag_init(&tag, mem, card.size)) {
-        furi_string_set(out, "load failed");
-        write_text(PROBE_PATH, out);
-        free(mem);
-        return;
-    }
-
-    boost();
     const LegicTagHw* hw = st25_listen_start(svc->dev);
-    uint32_t end = furi_get_tick() + ms;
 
-    while((int32_t)(end - furi_get_tick()) > 0) {
-        LegicTagStep step = legic_tag_step(&tag, hw, SIM_IDLE_US);
-
-        frames += step != LegicTagStepIdle;
-        replies += step == LegicTagStepReply;
+    while(on_tick(ctx)) {
+        legic_tag_step(&tag, hw, SIM_IDLE_US);
     }
 
     st25_listen_stop(svc->dev);
-    unboost();
+}
 
-    furi_string_printf(out, "frames %lu replies %lu reads %u state %d\n", frames, replies, tag.reads, tag.state);
-    write_text(PROBE_PATH, out);
-    free(mem);
+void svc_simulate_stop(LegicSvc* svc) {
+    st25_listen_abort(svc->dev);
 }
