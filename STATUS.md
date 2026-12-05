@@ -1,8 +1,10 @@
 # Status
 
-Works on the real card (MIM256, UID 7919687D): Info 8/8, Dump 6/6, and the
-dump is byte-identical to the Proxmark dump of the same card. Build and host
-tests pass.
+Works on two real MIM256 cards. Reference card (UID 7919687D): Info 8/8,
+Dump 6/6, dump byte-identical to its Proxmark dump. Second card: Info OK,
+Dump 3/3 after the field-off fix. Build and host tests pass.
+
+Do not commit any data of the second card (UID, dumps, captures, logs).
 
 Not done: write, MIM22/MIM1024 cards on hardware, other cards, UI polish.
 
@@ -45,6 +47,9 @@ an emulation mode or integration into the NFC app.
   Slots split at a quarter of the level, not half.
 - Rare bad replies (1 per few hundred reads): Dump retries a 32-byte chunk
   up to 3 times.
+- Second card failed every reconnect: it keeps its session through a short
+  field gap. The field now stays off at least 50 ms between sessions.
+- Recheck the reference card after the field-off change.
 
 ## Open
 
