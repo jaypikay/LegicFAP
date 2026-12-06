@@ -3,6 +3,7 @@
 #include "core/legic_wave.h"
 #include "core/legic_crc.h"
 #include "core/legic_tag.h"
+#include "core/legic_nfc.h"
 
 #include <furi.h>
 #include <furi_hal.h>
@@ -12,6 +13,8 @@
 #define DIAG_PATH DUMP_DIR "/diag.txt"
 #define LAST_PATH DUMP_DIR "/last.txt"
 #define BINS_PATH DUMP_DIR "/bins.txt"
+#define DUMP_EXT  ".nfc"
+#define NFC_FILE_MAX 8192 // header + 64 blocks of 1K card is ~4.5K
 
 struct LegicSvc {
     LegicSt25* dev;
@@ -111,23 +114,33 @@ LegicStatus svc_info(LegicSvc* svc, LegicCard* card) {
     return st;
 }
 
-// Writes the dump to DUMP_DIR/<UID>.bin. path gets the file, empty on failure.
+// Writes the dump to DUMP_DIR/LEGIC_PRIME_<MIM>_<UID>.nfc. path gets the file,
+// empty on failure.
 static void save_dump(const LegicCard* card, const uint8_t* buf, FuriString* path) {
     Storage* st = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(st);
+    char line[LEGIC_NFC_HEAD_MAX];
 
     storage_simply_mkdir(st, DUMP_DIR);
     furi_string_printf(
         path,
-        DUMP_DIR "/%02X%02X%02X%02X.bin",
+        DUMP_DIR "/LEGIC_PRIME_%s_%02X%02X%02X%02X" DUMP_EXT,
+        svc_type_name(card->type),
         card->uid[0],
         card->uid[1],
         card->uid[2],
         card->uid[3]);
 
-    bool ok = storage_file_open(file, furi_string_get_cstr(path), FSAM_WRITE, FSOM_CREATE_ALWAYS) &&
-              storage_file_write(file, buf, card->size) == card->size;
+    bool ok = storage_file_open(file, furi_string_get_cstr(path), FSAM_WRITE, FSOM_CREATE_ALWAYS);
+    size_t len = ok ? legic_nfc_head(line, sizeof(line), card, buf) : 0;
+    ok = ok && len && storage_file_write(file, line, len) == len;
 
+    for(uint16_t n = 0; ok && n * LEGIC_NFC_BLOCK < card->size; n++) {
+        len = legic_nfc_block(line, sizeof(line), card, buf, n);
+        ok = len && storage_file_write(file, line, len) == len;
+    }
+
+    storage_file_close(file);
     if(!ok) {
         furi_string_reset(path);
     }
@@ -231,7 +244,6 @@ void svc_diag(LegicSvc* svc, FuriString* out) {
     write_text(DIAG_PATH, out);
 }
 
-#define DUMP_EXT ".bin"
 
 void svc_saved_list(SvcSavedCb cb, void* ctx) {
     Storage* st = furi_record_open(RECORD_STORAGE);
@@ -244,7 +256,7 @@ void svc_saved_list(SvcSavedCb cb, void* ctx) {
             size_t len = strlen(name);
             size_t ext = strlen(DUMP_EXT);
 
-            // Only dumps: "<name>.bin" files, not logs or folders.
+            // Only dumps: "<name>.nfc" files, not logs or folders.
             if(info.flags & FSF_DIRECTORY || len <= ext || strcmp(name + len - ext, DUMP_EXT)) {
                 continue;
             }
@@ -263,15 +275,20 @@ bool svc_load(const char* name, LegicCard* card, uint8_t* buf) {
     Storage* st = furi_record_open(RECORD_STORAGE);
     File* file = storage_file_alloc(st);
     FuriString* path = furi_string_alloc_printf(DUMP_DIR "/%s" DUMP_EXT, name);
-    size_t got = 0;
+    char* text = malloc(NFC_FILE_MAX + 1);
+    size_t read = 0;
 
     if(storage_file_open(file, furi_string_get_cstr(path), FSAM_READ, FSOM_OPEN_EXISTING)) {
-        got = storage_file_read(file, buf, LEGIC_MAX_SIZE);
+        read = storage_file_read(file, text, NFC_FILE_MAX);
     }
 
     furi_string_free(path);
     storage_file_free(file);
     furi_record_close(RECORD_STORAGE);
+
+    text[read] = 0;
+    size_t got = legic_nfc_parse(text, buf, LEGIC_MAX_SIZE);
+    free(text);
 
     *card = (LegicCard){0};
     card->type = legic_type_for_size(got);

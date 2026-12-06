@@ -13,13 +13,13 @@ void svc_free(LegicSvc* svc);
 
 LegicStatus svc_info(LegicSvc* svc, LegicCard* card);
 
-// Dumps the card into buf (LEGIC_MAX_SIZE bytes) and saves it as <UID>.bin on
-// the SD card. path gets the file written, empty if none.
+// Dumps the card into buf (LEGIC_MAX_SIZE bytes) and saves it as
+// LEGIC_PRIME_<MIM>_<UID>.nfc on the SD card. path gets the file written, empty if none.
 LegicStatus svc_dump(LegicSvc* svc, LegicCard* card, uint8_t* buf, FuriString* path);
 
-#define SVC_NAME_LEN 16
+#define SVC_NAME_LEN 32
 
-// Called once per saved dump (file name without extension, e.g. "7919687D").
+// Called once per saved dump (file name without extension, e.g. "LEGIC_PRIME_MIM256_7919687D").
 typedef void (*SvcSavedCb)(const char* name, void* ctx);
 
 // Lists saved dumps in the dump directory, in directory order.

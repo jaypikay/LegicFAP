@@ -1,6 +1,7 @@
 #include "legic_crc.h"
 #include "legic_rf.h"
 #include "mock_card.h"
+#include "test_nfc.h"
 #include "test_tag.h"
 #include "test_wave.h"
 #include <stdio.h>
@@ -242,6 +243,7 @@ int main(int argc, char** argv) {
     test_dump_retry();
     test_late_tx();
     test_wave();
+    test_nfc();
     test_reference(REF_DUMP);
 
     for(int i = 1; i < argc; i++) {

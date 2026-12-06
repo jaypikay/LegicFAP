@@ -52,7 +52,7 @@ cp dist/legic_prime.fap <SD>/apps/NFC/
 ```
 LEGIC Prime
 > Read Card Info    type, size, UID, checksum
-  Dump Card         reads all bytes, saves /ext/legic/<UID>.bin, shows hex
+  Dump Card         reads all bytes, saves /ext/legic/LEGIC_PRIME_<MIM>_<UID>.nfc, shows hex
   Saved Cards       lists saved dumps, opens one: View (hex dump and info)
                     or Simulate
   Diagnostics       receiver test, see below
@@ -92,7 +92,7 @@ hf legic sim -f /home/jpk/workspace/nfc/dumps/hf-legic-7919687D-dump.bin --256
 hf legic list
 ```
 
-A Flipper dump (`/ext/legic/7919687D.bin`) must equal the reference: `cmp 7919687D.bin hf-legic-7919687D-dump.bin`.
+A Flipper dump (`/ext/legic/LEGIC_PRIME_MIM256_7919687D.nfc`) must carry the reference bytes: `grep ^Block *.nfc | cut -d: -f2 | xxd -r -p | cmp - hf-legic-7919687D-dump.bin`.
 
 Flipper as card (Saved Cards > Simulate a saved dump), Proxmark as reader:
 
